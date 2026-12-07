@@ -2160,6 +2160,16 @@ html[data-theme="light"] .grow::placeholder { color:#9a9aa6; }
   .watch:has(.watch-side .pl-list) .pl-item { gap:8px; padding:7px 7px; }
 }
 
+/* 播放清单收起来之后，右边那一条必须真的空出来。
+   坑在这儿：窄窗那几条 `.watch:has(.watch-side .pl-list) { grid-template-columns:… }`
+   的选择器权重是 (0,3,0)，比 `.watch.side-shut { grid-template-columns:minmax(0,1fr) }`
+   的 (0,2,0) 高 —— 面板已经 display:none 了，250px 那一列却还空占着，
+   于是播放器并不变宽、右边留下一条什么也没有的带子。
+   下面这条 (0,4,0) 专门把这情形按住。 */
+.watch.side-shut:has(.watch-side .pl-list) { grid-template-columns:minmax(0, 1fr); }
+.watch.watch-solo.side-shut:has(.solo-side) { grid-template-columns:minmax(0, 1fr); }
+
+
 @media (max-width:900px) { .sidebar { width:var(--side-w,168px); flex-basis:var(--side-w,168px); } .grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
 
