@@ -1,7 +1,7 @@
 [project]
 name = "han1meviewer-pc"
 version = "0.1.0"
-description = "Desktop-style PC port of Han1meViewer"
+description = "Han1meViewer PC - Windows desktop client with a local FastAPI backend"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.110",

@@ -1,10 +1,10 @@
 # Han1meViewer PC
 
-Android 版 [Han1meViewer](https://github.com/misaka10032w/Han1meViewer) 的**桌面端复刻**：
-本地 FastAPI 服务 + 内嵌 WebView2 原生窗口（pywebview），把移动端那套浏览、搜索、详情、收藏、
-稍后观看、清单、历史、下载、播放全都搬到桌面上，并补了一堆桌面才有的东西 ——
-播放清单可拖宽拖高、连播 / 倍速 / 循环、竖向音量条、滚轮调音量、本地文件夹当合集、
-ffmpeg 抽帧缩略图、覆盖式更新（只换程序，`data\` 一个字节都不动）。
+Windows 桌面端客户端：本地 FastAPI 服务 + 内嵌 WebView2 原生窗口（pywebview）。
+浏览、搜索、详情、收藏、稍后观看、清单、历史、下载、播放全在同一个窗口里，
+另外带了一堆桌面端才有的东西 —— 播放清单可拖宽拖高、连播 / 倍速 / 循环、
+竖向音量条与滚轮调音量、本地文件夹当合集、ffmpeg 抽帧缩略图、
+覆盖式更新（只换程序，`data\` 一个字节都不动）。
 
 > 🔞 **R18**：本项目只是客户端外壳，内容来自第三方站点。未满 18 岁请勿使用。
 
@@ -15,7 +15,6 @@ ffmpeg 抽帧缩略图、覆盖式更新（只换程序，`data\` 一个字节�
 | `app.py` | 全部后端：本地服务、站点抓取、下载队列、ffmpeg 抽帧、本地合集扫描、更新与版本接口 |
 | `static/` | 前端：`index.html` / `app.js` / `style.css` / `hls.min.js` / 图标 |
 | `tools/` | 运行时依赖（**不进版本库**）：`ffmpeg.exe` / `ffprobe.exe` / `yt-dlp.exe` |
-| `upstream/` | 原 Android 项目源码，仅作对照（**不进版本库**） |
 | `data/` | 用户数据：记录、下载、缓存、封面、缩略图（**不进版本库**） |
 | `README-PC.md` | 完整开发与使用文档，几十个版本的改动逐条记在里面 |
 
@@ -40,5 +39,4 @@ py -3 app.py --window
 
 ## 许可
 
-本复刻基于 Apache-2.0 许可的原项目，衍生部分同样以 Apache-2.0 释出，见 [LICENSE](LICENSE)。
-原项目 README 明确声明**不接受任何形式的公开宣传**，请自行判断是否要在公开平台提及本项目。
+Apache-2.0，见 [LICENSE](LICENSE)。

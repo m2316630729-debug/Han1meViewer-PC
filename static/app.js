@@ -4821,7 +4821,7 @@ function stageHtml(o) {
   return `<div class="stage" id="stage" data-cover="${esc(cover)}">
           <img class="stage-poster" id="stagePoster" src="${esc(cover)}" alt=""${cover ? '' : ' hidden'} onerror="this.hidden=true" />
           <div class="stage-mask"></div>
-          <video id="detailVideo" playsinline preload="none"></video>
+          <video id="detailVideo" preload="none"></video>
           <div class="dm-layer" id="dmLayer" style="display:none"></div>
           <button class="stage-dmbtn" id="pcDm" hidden title="弹幕开关">💬 弹幕开</button>
           <div class="stage-center"><button class="stage-play" id="stagePlay" aria-label="播放">${IC_PLAY}</button></div>

@@ -1,6 +1,6 @@
 # Han1meViewer PC 版
 
-基于原 Android 项目（misaka10032w/Han1meViewer）的桌面端复刻：本地 Python 服务 + 内嵌 WebView2 原生窗口，保留首页浏览、搜索、详情、收藏、历史、播放、下载等核心功能。
+Windows 桌面端客户端：本地 Python 服务 + 内嵌 WebView2 原生窗口，首页浏览、搜索、详情、收藏、历史、播放、下载都在同一个窗口里。
 
 ## 启动
 
@@ -28,7 +28,7 @@ py -3 app.py --window
 - **界面左边缘那个把手**：侧栏展开时，**整条界面左边缘都是触发区** —— `.side-grip` 是贴左侧、12px 宽、整高的一层透明热区，鼠标碰到边缘上任意一处（顶上也行、底下也行）都会在正中那块浮出 13×96px 的小标签（`‹`，`#ffffff1f` 底色），和收起后展开用的那个按钮长得一模一样。**点一下**就收起侧栏（和点左上角标志一样，220ms 后才动，好跟双击区分开）；**按住往右拖**可以把侧栏拉宽（168–360px 之间，默认 214px），拖的时候正文跟着实时让位，松手记住宽度；**双击**宽度回到默认 214px。宽度记在 `localStorage.sideWidth`，下次打开还是你拖的那个宽度。侧栏收起后把手跟着隐藏，改由下面那个同款标签接手。热区只占 0–12px，导航项、左上角标志（都从 12px 起）照常点。注意这跟「侧栏内容区只用滚轮滚动」不冲突：把手拖的是宽度，内容区滚动还是只认滚轮。
 - **收起后怎么展开**：**整条左边缘都是触发区** —— `.side-stub` 是贴左侧、16px 宽、整高的一层透明热区，鼠标碰到边缘上任意一处（顶上也行、底下也行）都会在正中那块浮出 13×96px 的同款小标签（`›`），点一下侧栏就弹回原宽度，不用瞄准中间那个小点。顶栏最左边那个 `☰` 也还能用（热区只占 0–16px，不会挡住它）。
 - **侧栏不再有滚动条**：窗口矮的时候导航和设置区照样能滚，但滑条彻底不要了（`scrollbar-width:none` + `::-webkit-scrollbar{display:none}`）。**只用滚轮上下滑**，之前的「按住侧栏任意一处上下拖」已经去掉 —— 那样按住拖动和点击导航会互相打架，现在滚轮滑、点击点，各归各的。
-- 三处都接上了：`index.html` 里 `<link rel="icon" href="/static/icon-h.ico">` / `apple-touch-icon` / `rel="manifest"`（`static/manifest.webmanifest`，让 Edge 认得这是可安装应用，主题色 `#db202c`）；`app.py` 额外把 `/favicon.ico` 直接映射到 `static/favicon.ico`；`启动PC版.lnk` 的 IconLocation 也指向 `static/favicon.ico`。
+- 两处都接上了：`index.html` 里 `<link rel="icon" href="/static/icon-h.ico">`（另有 256×256 的 png 备用）；`app.py` 额外把 `/favicon.ico` 直接映射到 `static/favicon.ico`；`启动PC版.lnk` 的 IconLocation 也指向 `static/favicon.ico`。
 - **窗口图标**：原生窗口直接用 `static/icon-h.ico`（`webview.start(icon=...)`），任务栏、Alt+Tab 都是这张 H。以前 Edge `--app=` 时代靠页面 favicon、还会被浏览器 favicon 缓存挡住（当时靠换 `localhost` 源名 + 换文件名绕过），现在那套历史包袱已经不需要了；`static/favicon.ico` 仍保留，给 `/favicon.ico` 路由和快捷方式用。
 
 ## 结束
@@ -139,7 +139,7 @@ Python 3.10+，已安装：fastapi、uvicorn、beautifulsoup4、lxml、Pillow、
 
 选中的类型会显示成标题后面的红色胶囊（`搜索 2.5D`），翻页、点标签时都保持；选「全部」即清空。
 
-站点自己的移动端菜单里还有一个 **H漫画**，它不走 `search?genre=`（实测 0 条），本站也不处理漫画，所以没放进下拉。
+站点自己的分类菜单里还有一个 **H漫画**，它不走 `search?genre=`（实测 0 条），本站也不处理漫画，所以没放进下拉。
 
 顺带修了一个一直没暴露的 bug：`CARD_SEL` 里写的是 `a[class*=home-rows-videos-div]`，但分类页的卡片是 `div.home-rows-videos-div`，导致这类页面解析出 0 条（分页数却正常），已改成 `div[class*=home-rows-videos-div]`。
 
@@ -983,7 +983,7 @@ set HAN1ME_PC_DATA=D:\我的记录\hanime
 
 ### 从 GitHub 拿源码跑（仓库里没有的东西）
 
-仓库只放源码：`data\`、`tools\`、`upstream\` 都在 `.gitignore` 里（一个是运行后自己长出来的用户数据，一个是几十 MB 的二进制依赖，都不该进版本库）。所以克隆下来要自己补两样：
+仓库只放源码：`data\`、`tools\` 都在 `.gitignore` 里（一个是运行后自己长出来的用户数据，一个是几十 MB 的二进制依赖，都不该进版本库）。所以克隆下来要自己补两样：
 
 ```
 git clone <仓库地址> Han1meViewer-PC
@@ -994,7 +994,6 @@ py -3 -m pip install -r requirements.txt
 - **`tools\ffmpeg.exe`**：抽帧缩略图、HLS 转 MP4 要用。放不放都能跑，只是没有缩略图、`.ts` 下载会失败。想补就下载 [ffmpeg](https://www.gyan.dev/ffmpeg/builds/) 的 Windows 版，把 `ffmpeg.exe`、`ffprobe.exe` 扔进 `tools\`；也可以 `set HAN1ME_FFMPEG=D:\某处\ffmpeg.exe` 指过去，或者让它落在 `PATH` / `C:\ffmpeg\bin`。
 - **`tools\yt-dlp.exe`**：外站（`/api/site-list`、`/api/download-link` 里的 yt-dlp 分支）要用。只需要站点下载的话，`py -3 -m pip install yt-dlp` 也能被 `_ytdlp()` 找到（它会依次找包内 `tools\` → `PATH` → `_hsex/bin` → 程序目录）。
 - **`data\`** 程序自己建、自己填，不用手抄。想把它放到程序目录外面就 `set HAN1ME_PC_DATA=D:\我的记录\hanime`。
-- `upstream\` 只是原 Android 项目的对照副本（Apache-2.0），不参与运行，不需要。
 
 跑起来：
 
@@ -1407,7 +1406,7 @@ Cloudflare 拦的是 **TLS 指纹**，不是 IP、也不是 UA：同一个 UA、
 
 ## 与原项目的关系
 
-原 Android 源码保留在 `upstream/`，用于对照解析逻辑。PC 版没有编译 Kotlin/Compose，而是用相同的数据解析规则在 Windows 上提供等价的桌面体验。
+整个程序只有 Python 后端 + 原生 HTML/JS 前端两层，没有编译步骤，改完 `static/` 刷新就是新的。
 
 ## 说明
 
