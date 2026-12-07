@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import queue
 import base64
 import difflib
 import json
@@ -35,7 +36,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v323"
+APP_VER = "v329"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -2558,6 +2559,12 @@ async def video(code: str):
     # 优先用页面自己声明的 canonical —— 镜像会把旧片 302 到别的域名，
     # 用设置里的 base 拼出来的地址点开还会再跳一次，用户看到的域名跟程序里显示的对不上。
     data["site_url"] = _canonical_url(html) or urljoin(_state["base"], f"watch?v={code}")
+    # 打开详情页时就把第一档的直链地址问好（后台跑，不拖这句话的返回）：
+    # 等用户点播放时直接命中，省掉那一次 HEAD 往返（约 0.9 秒白等）。
+    try:
+        _warm_media(data.get("sources") or [])
+    except Exception:
+        pass
     if _on_mirror():
         data["local"] = True
         data["subscribed"] = bool(v.artist_id) and v.artist_id in _sub_ids()
@@ -4016,6 +4023,92 @@ _media_cache: dict[str, tuple[str, int, float]] = {}
 _MUX_CACHE: dict = {}
 _MEDIA_TTL = 300.0
 
+# 播放代理的分段参数。CDN 对单条连接压得极狠 —— 实测单连接 58~136 KB/s
+# （1MB 要 17 秒，2MB 要 22 秒），1080p 实时播放要 600 KB/s，一条流根本喂不动，
+# 浏览器就一直「缓冲中…」。所以把要的区间切成段、用二十条 curl 并行拉、
+# 再按段序吐给播放器：对浏览器来说仍然是一条普通的 mp4 流（Range / 拖动照旧）。
+# 实测二十条并行合计 1.0~2.3 MB/s，是单连接的十几倍。
+_SEG_SIZE = 2 * 1024 * 1024
+# 开头这一小截决定「多久能出画面」：播放器要先读 moov（这条片子正好在文件头，
+# 268KB）才肯解码。以前是一整条 256KB 的段单连接拉，实测 5~6 秒。现在对同一份
+# 512KB 前段量过 2/4/8/12/16 段并行：12 段各 43KB 最快（0.96 秒），16 段太碎反而
+# 退化到 1.06 秒，8 段 1.13 秒。所以定 12 段。
+_HEAD_N = 12
+_HEAD_SIZE = 43 * 1024
+_SEG_N = 20               # 并行 curl 数：CDN 单连接 ~200KB/s，20 条才够 1080p
+_SEG_WINDOW = 32          # 同时在飞的段数上限
+
+
+class _SegStop(Exception):
+    """播放器不要了：读线程拿它跳出循环，别把 curl 拖到 --max-time。"""
+
+
+_LEASE_IDLE = 12.0        # 消费端超过这么多秒没拿走数据，就当播放器已经不要了
+
+
+def _seg_reader(final: str, base_args: list[str], a: int, b: int, q,
+                stop=None, live=None, lease=None) -> None:
+    """拉一段 [a, b]（闭区间），边拉边把 64KB 块塞进队列。
+
+    一定要边拉边塞：让 curl 自己写满就往管道里灌，后面的段才不会因为
+    管道缓冲（64KB）堵住而退化成一条一条地跑 —— 那样就等于没并行。
+
+    stop / live 是「这条流已经没人要了」的收场信号：播放器一关、一拖走，
+    浏览器就不再读，消费端一停，队列立刻堵死，剩下的 curl 会一直拉到
+    --max-time 才退（实测能挂出上百个僵尸进程）。所以这里每 0.5 秒回头看
+    一眼 stop，并把自己登记进 live，让生成器的 finally 直接把它们杀掉。
+    """
+    proc = None
+    try:
+        proc = subprocess.Popen(["curl.exe", "-sS", "--max-time", "300", "-r", f"{a}-{b}"]
+                                + base_args + [final],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=_NO_WIN)
+        if live is not None:
+            live.append(proc)
+        rd = getattr(proc.stdout, "read1", None) or proc.stdout.read
+        while True:
+            if stop is not None and stop.is_set():
+                break
+            if lease is not None and time.time() - lease[0] > _LEASE_IDLE:
+                break          # 没人再读这条流了
+            chunk = rd(64 * 1024)
+            if not chunk:
+                break
+            while True:
+                if stop is not None and stop.is_set():
+                    raise _SegStop()
+                if lease is not None and time.time() - lease[0] > _LEASE_IDLE:
+                    raise _SegStop()
+                try:
+                    q.put(chunk, timeout=0.5)
+                    break
+                except Exception:
+                    continue
+    except _SegStop:
+        pass
+    except Exception:
+        pass
+    finally:
+        if proc is not None:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            if live is not None:
+                try:
+                    live.remove(proc)
+                except ValueError:
+                    pass
+        try:
+            q.put(None, timeout=1)
+        except Exception:
+            pass
+
 
 def _resolve_media(url: str, referer: str = "") -> tuple[str, int]:
     """问到视频真正的地址和总长度（带缓存）。
@@ -4063,6 +4156,27 @@ def _remote_size(url: str, referer: str = "") -> int:
     return _resolve_media(url, referer)[1]
 
 
+def _warm_media(sources: list) -> None:
+    """后台把前两档的最终地址与总长问到缓存里，失败就算了。"""
+    ref = _state["base"] or ""
+
+    def run() -> None:
+        for s in sources[:2]:
+            u = str((s or {}).get("url") or "")
+            if not u.startswith("http"):
+                continue
+            try:
+                _resolve_media(u, ref)
+            except Exception:
+                pass
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.run_in_executor(None, run)
+    except RuntimeError:
+        pass
+
+
 def _probe_code(url: str, use_proxy: bool, rng: str) -> int:
     r = _curl(["-A", UA, "-o", "NUL", "-w", "%{http_code}", "-r", rng]
               + ([] if not _state["proxy"] or use_proxy else ["-x", _state["proxy"]]) + [url], 40)
@@ -4079,11 +4193,16 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
     两个坑都踩过：
     1. **不带 Referer 时 CDN 不给 mp4**，只回 143 字节的占位 m3u8，浏览器拿它当
        video/mp4 解就会一直「缓冲中」，中间的播放按钮也不消失。所以这里无条件带 Referer。
-    2. 万一直链真的只回了占位清单，先读头 64 字节认出来直接 502，别把垃圾当视频喂给播放器。
+    2. 万一直链真的只回了占位清单，边发边认：第一批字节是 `#EXTM3U` 就把流断掉，
+       别把垃圾当视频喂给播放器。为了这个去 `await` 读头 64 字节并不划算——
+       CDN 头一慢，播放器连 loadedmetadata 都拿不到，画面就一直「缓冲中」。
     """
     if not url.startswith("http"):
         raise HTTPException(400, "需要视频地址")
     ref = referer or _state["base"] or ""
+    # 一次问齐「最终地址 + 总长」：热的时候 0 秒，冷的也就一次往返（HEAD -L，约 0.9 秒），
+    # 而总长是必须的——没有它就没法按 206 分段并发拉，播放器只能吊在一条 200KB/s 的连接上。
+    # 真正的浪费在下面那句「等头 64 字节」，已经去掉了。
     final, total = await asyncio.to_thread(_resolve_media, url, ref)
     host = _host(final)
     use_proxy = _route.get(host, False)
@@ -4098,6 +4217,7 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
         args += ["-H", f"Referer: {ref}"]
     if _state["proxy"] and not use_proxy:
         args += ["-x", _state["proxy"]]
+    base_args = list(args)
     if m:
         args += ["-r", f"{start}-{'' if end is None else end}"]
     args += [final]
@@ -4106,19 +4226,9 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=_NO_WIN)
 
-    def _head64() -> bytes:
-        try:
-            return proc.stdout.read(64)
-        except Exception:
-            return b""
-
-    first = await asyncio.to_thread(_head64)
-    if first.lstrip().startswith(b"#EXTM3U"):
-        try:
-            proc.kill()
-        except Exception:
-            pass
-        raise HTTPException(502, "这一档的直链只回了占位清单，换个清晰度试试")
+    # 原来这里 await 读 64 字节才肯回响应头：CDN 头一慢，播放器就一直空等
+    # 连 loadedmetadata 都拿不到。改成不等，边发边认——真拿到占位清单就把流断掉。
+    first = b""
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
     if total:
         if m:
@@ -4136,10 +4246,17 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
             # read1 有多少给多少：read(n) 会攒满 n 字节才返回，进程一卡就长时间没数据，
             # 播放器那边就是「缓冲中」一格一格地抽。
             rd = getattr(proc.stdout, "read1", None) or proc.stdout.read
+            sniffed = bool(first)
             while True:
                 chunk = rd(64 * 1024)
                 if not chunk:
                     break
+                if not sniffed:
+                    sniffed = True
+                    # 头一次不等了，占位清单只能在这里认：真碰上就把流断掉，
+                    # 别让播放器拿 143 字节的 m3u8 当 mp4 干等。
+                    if chunk.lstrip().startswith(b"#EXTM3U"):
+                        break
                 yield chunk
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -4152,6 +4269,87 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
                 proc.kill()
             except Exception:
                 pass
+
+    # 需要的字节数够切两段以上，就走多连接并行；否则（探不到总长、或只取一小段）
+    # 还是老的单条流，别为几 KB 去开一堆进程。
+    stop_at = (end if end is not None else (total - 1)) if total else None
+    if total and stop_at is not None and (stop_at - start + 1) >= _SEG_SIZE * 2:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+
+        def seg_stream():
+            spans = []
+            a = start
+            # 开头先切几小段（并行拉，出画面快），之后按 2MB 一段铺开
+            for _ in range(_HEAD_N):
+                if a > stop_at:
+                    break
+                b = min(a + _HEAD_SIZE - 1, stop_at)
+                spans.append((a, b))
+                a = b + 1
+            # 紧接着再给一小段 512KB：moov 解析完还差一点点才能出第一帧，
+            # 这一截用小段让画面早点亮，后面才放大到 2MB。
+            for _ in range(4):
+                if a > stop_at:
+                    break
+                b = min(a + 512 * 1024 - 1, stop_at)
+                spans.append((a, b))
+                a = b + 1
+            while a <= stop_at:
+                b = min(a + _SEG_SIZE - 1, stop_at)
+                spans.append((a, b))
+                a = b + 1
+            qs = [queue.Queue(maxsize=64) for _ in spans]
+            ex = ThreadPoolExecutor(max_workers=_SEG_N, thread_name_prefix="seg")
+            cur = 0
+            stop = threading.Event()
+            live: list = []
+            lease = [time.time()]     # 消费端最后一次拿走数据的时刻
+
+            def launch() -> None:
+                nonlocal cur
+                while cur < len(spans) and cur < idxs[0] + _SEG_WINDOW:
+                    sa, sb = spans[cur]
+                    ex.submit(_seg_reader, final, base_args, sa, sb, qs[cur],
+                              stop, live, lease)
+                    cur += 1
+
+            idxs = [0]
+            try:
+                launch()
+                for i in range(len(spans)):
+                    idxs[0] = i
+                    launch()
+                    q = qs[i]
+                    while True:
+                        chunk = q.get()
+                        if chunk is None:
+                            break
+                        lease[0] = time.time()
+                        yield chunk
+                    qs[i] = None
+            except (BrokenPipeError, ConnectionResetError, OSError, GeneratorExit):
+                pass
+            finally:
+                # 浏览器不再读了：先广播停，再把还在拉的 curl 全掐掉，
+                # 别让它们各自挂到 --max-time 变成一堆僵尸进程。
+                stop.set()
+                for p in list(live):
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                live.clear()
+                ex.shutdown(wait=False)
+
+        return StreamingResponse(seg_stream(), status_code=206 if m else 200,
+                                 media_type="video/mp4", headers=headers)
 
     return StreamingResponse(stream(), status_code=206 if m else 200,
                              media_type="video/mp4", headers=headers)
