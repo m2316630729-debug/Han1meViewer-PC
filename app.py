@@ -6553,7 +6553,7 @@ def _reorganize_downloads() -> dict:
 
 @app.post("/api/downloads/reorganize")
 def downloads_reorganize():
-    """按原作者整理下载目录（正在下载的跳过，可以随时再点一次）。"""
+    """按作者整理下载目录（正在下载的跳过，可以随时再点一次）。"""
     return _reorganize_downloads()
 
 
@@ -6720,7 +6720,7 @@ def downloads_rename_group(body: dict[str, Any]):
             try:
                 shutil.move(str(src), str(tgt))
             except OSError as exc:
-                raise HTTPException(500, f"移动 {src.name} 失败：{exc}")
+                raise HTTPException(500, f"把 {src.name} 挪过去失败：{exc}")
             old = str(d.get("path"))
             d["path"] = str(tgt)
             d["name"] = tgt.name
