@@ -945,6 +945,104 @@ v305 把排序档位也变成「每个合集自己的」：`localStorage['soloSo
 `localStorage['soloQShut']`。`#soloQFull`、`.solo-qgen`、`.solo-qbar.full` 一并删掉，
 旧浏览器里残留的 `soloQFull=1` 会被自动清掉。
 
+### 下载进度：HLS 没有总字节也能走条（v318）
+
+yt-dlp 走 HLS 原生下载器时 `%(progress.total_bytes)s` 打出来是 `NA`，以前 `pct` 就一直是 0，进度条钉在 1% 不动，看着像「卡住了」。
+
+现在进度模板多拿两项：
+
+```
+dl|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.fragment_index)s|%(progress.fragment_count)s
+```
+
+`total_bytes` 拿不到时按 `fragment_index / fragment_count` 算百分比，行里额外显示「片段 260 / 2205」。
+`total_bytes_estimate` **不能**当分母 —— 实测同一个 m3u8 会在 `3.3e8` 和 `6.2e9` 之间来回跳。
+
+**取消 HLS 下载后的分片残留**：yt-dlp 的 HLS 原生下载器（`--no-part`）把每片写成 `名字.mp4-Frag123`，
+既不是 `.part` 也不是 `.pN`，`_drop_partials()` 以前一个都不认，实测能留一百多个、两百多 MB。
+现在按前缀 `path.name + "-Frag"` 一起删，`_PART_RE` 也改成认这个后缀：
+
+```python
+_PART_RE = re.compile(r"(?:\.(?:p\d+(?:\.tmp)?|join|part|ytdl)|-Frag\d+)$", re.I)
+```
+
+### 「已完成」页也挂住在下的任务（v319）
+
+原来队列区只在 `dlPage !== 'done'` 时渲染，默认停在「✓ 已完成」，于是进了下载页看不到进度，
+想瞄一眼得再点「⏬ 下载中」。现在改成只要还有在下的任务，队列就铺在上面：
+
+```js
+const showQueue = state.dlPage !== 'done' || liveItems.length > 0;
+```
+
+一条在下的都没有时，这一块整个不出现，跟以前一样干净。
+
+### 点了「取消」，那条任务要真的停（v319a / v319b）
+
+以前按取消，接口回 `{"ok": true}`，但记录一直挂在「下载中」、片段号还在往上跳，
+yt-dlp 也在进程表里活着，只能去任务管理器手动结束。三个原因叠在一起：
+
+1. `_dl_kill()` 只 `proc.kill()` 本体。yt-dlp 下 HLS 时会 fork 出子进程，那些
+   孙进程也攥着同一个 stdout 管道 —— 管道不关，worker 里那句 `readline()` 就
+   永远等不到 EOF，`_DlStop` 永远抛不出来；
+2. 就算杀掉了，读循环也还在死等下一行；
+3. `_dl_cancel_one()` 里只有 `queued` / `paused` 两个分支，**没有 `downloading`** ——
+   在下的那条只能等 worker 自己收场，而 worker 正卡在上面第 1 条上。
+
+现在：
+
+```python
+def _dl_kill(key: str) -> None:
+    for proc in list(_dl_procs.get(key) or ()):
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+        # 连它拉起的子进程一起杀（yt-dlp → ffmpeg），否则管道不关
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       creationflags=_NO_WIN, capture_output=True, timeout=10)
+```
+
+读循环看到停止标记后直接 `break`，不再依赖 EOF；`proc.wait()` 套 8 秒上限。
+`_dl_cancel_one()` 补上 `downloading` 分支：立刻 pop 进度、清分片、从下载记录里
+剔掉、存盘 —— 界面上 1 秒内消失，不等 worker。
+
+**分片残留（v319b）**：取消后目录里还剩几个 `名字.mp4-Frag3/4/5…`。原因是
+`_drop_after_kill()` 用 `_part_files()` 判断「清干净没有」，而那只认 `.pN`，
+`-FragN` 一个也不算 —— 第一轮清完就 `return`，进程刚死、句柄还没放开的那几个
+永远等不到重试。现在收成 `_junk_files()`（`.pN` + `-FragN`）给它判断，删 `-Frag`
+也改成逐个 `try`，一个失败不连累剩下的。
+
+实测（`SSIS-003` / `SSIS-005`，missav 的 HLS 片单 1700~2700 片段）：
+点取消 → **1 秒**后记录消失、`yt-dlp.exe` 全灭、目录里 0 个残留文件。
+
+### 「移除」报 422：`api()` 统一补 Content-Type（v318）
+
+方块上的 `✕ 移除` 点了弹红字：
+
+```
+移除失败：422 {"detail":[{"type":"dict_type","loc":["body"],
+  "msg":"Input should be a valid dictionary","input":"{\"key\":\"本地文件夹|||3DCG\"}"}]}
+```
+
+原因是 `api()` 里带 JSON body 的 POST 没写 `Content-Type`，FastAPI 把 body 当普通字符串，
+认不出字典。同样的漏写在封面选择 / 封面重置那几颗按钮上也有。修在 `api()` 一处，全部覆盖：
+
+```js
+async function api(path, opts) {
+  // 带 JSON body 的 POST 一律补上 Content-Type。少写一次后端就认不出 body
+  // （FastAPI 会把它当成字符串，报 dict_type 422），这种漏一个按钮就失灵。
+  const o = opts ? { ...opts } : {};
+  if (typeof o.body === 'string' && o.body.length) {
+    o.headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+  }
+  const r = await fetch(path, o);
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.json();
+}
+```
+
 ### 覆盖更新：只换程序，`data\` 一个字节都不动（v315）
 
 便携版自带 Python 和 ffmpeg，重下一整包要两百多 MB。现在多一条窄路：

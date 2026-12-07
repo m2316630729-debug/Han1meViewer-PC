@@ -35,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v316"
+APP_VER = "v319"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -183,13 +183,28 @@ def _stop_why(key: str) -> str:
 
 
 def _dl_kill(key: str) -> None:
-    """掐掉这条任务手上所有在跑的 curl / yt-dlp。"""
+    """掐掉这条任务手上所有在跑的 curl / yt-dlp —— 连它拉起的子进程一起。
+
+    yt-dlp 下 HLS 时会 fork 出 ffmpeg，那些孙进程也攥着同一个 stdout 管道。
+    只 kill 本体的话管道不关，worker 里的 readline() 就永远等不到 EOF，
+    「取消」在界面上等于没反应（实测记录一直挂着 downloading、分片还在涨）。
+    """
     for proc in list(_dl_procs.get(key) or ()):
         try:
             if proc.poll() is None:
                 proc.kill()
         except Exception:
             pass
+        try:
+            pid = int(proc.pid or 0)
+        except Exception:
+            pid = 0
+        if pid:
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                               creationflags=_NO_WIN, capture_output=True, timeout=10)
+            except Exception:
+                pass
 
 
 def _drop_parts_only(path: Path) -> None:
@@ -216,7 +231,37 @@ def _drop_partials(path: Path) -> None:
                 p.unlink(missing_ok=True)
     except OSError:
         pass
+    # yt-dlp 的 HLS 原生下载器（--no-part）会把每片写成 `名字.mp4-Frag123`。
+    # 这些既不是 .part 也不是 .pN，以前取消一次就在盘上留一百多个、两百多 MB。
+    pre = path.name + "-Frag"
+    try:
+        cand = [p for p in path.parent.iterdir()
+                if p.name.startswith(pre) and p.is_file()]
+    except OSError:
+        cand = []
+    # 逐个删：整段包一个 try 的话，第一个撞上还没放开的句柄就会把剩下的全跳过
+    for p in cand:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
     path.unlink(missing_ok=True)
+
+
+def _junk_files(path: Path) -> list[Path]:
+    """这条任务还在盘上留着的临时件：`.pN` 分片 + yt-dlp 的 `-FragN`。
+
+    `_part_files()` 只认 `.pN`，拿它判断「清干净没有」会把 `-FragN` 当成
+    已经干净 —— 实测取消后一轮就 return，剩下 6 个 Frag 挂在目录里。
+    """
+    out = list(_part_files(path))
+    pre = path.name + "-Frag"
+    try:
+        out += [p for p in path.parent.iterdir()
+                if p.name.startswith(pre) and p.is_file()]
+    except OSError:
+        pass
+    return out
 
 
 def _drop_after_kill(path: Path, rounds: int = 3, wait: float = 0.6) -> None:
@@ -226,7 +271,7 @@ def _drop_after_kill(path: Path, rounds: int = 3, wait: float = 0.6) -> None:
     并且按剩余文件数决定要不要再来一轮。"""
     for i in range(rounds):
         _drop_partials(path)
-        if not _part_files(path):
+        if not _junk_files(path):
             return
         time.sleep(wait * (i + 1))
 
@@ -4533,7 +4578,7 @@ def _parts_for(total: int) -> int:
 # 这样每条连接都在快的那一段里，尾部也不会被一条慢连接拖住。
 _DL_CHUNK = 4 << 20
 # 分段下载的临时件：xxx.mp4.p0 / xxx.mp4.p0.tmp / xxx.mp4.join —— 列表里不该出现
-_PART_RE = re.compile(r"\.(?:p\d+(?:\.tmp)?|join|part|ytdl)$", re.I)
+_PART_RE = re.compile(r"(?:\.(?:p\d+(?:\.tmp)?|join|part|ytdl)|-Frag\d+)$", re.I)
 # 记录里的 kind 落到分片上时是 p0~p5 / join / part / ytdl：这些不是视频，整理目录时别改名
 _PART_KIND_RE = re.compile(r"^(?:p\d+|join|part|ytdl)$", re.I)
 
@@ -5138,7 +5183,11 @@ def _ytdlp() -> str | None:
     return None
 
 
-_YTDLP_PROG = "dl|%(progress.downloaded_bytes)s|%(progress.total_bytes)s"
+# yt-dlp 的进度行。HLS 原生下载器不报 total_bytes（打出来是 NA），所以额外要
+# 估算总长和分片序号/总数：分片计数是准的，拿它当进度比字节估算稳得多。
+_YTDLP_PROG = ("dl|%(progress.downloaded_bytes)s|%(progress.total_bytes)s"
+               "|%(progress.total_bytes_estimate)s|%(progress.fragment_index)s"
+               "|%(progress.fragment_count)s")
 
 
 def _ytdlp_env() -> dict:
@@ -5169,6 +5218,26 @@ def _container_of(path: Path) -> str:
         return r.stdout.decode("utf-8", "replace").strip().lower()
     except Exception:
         return ""
+
+
+def _container_label(fmt: str) -> str:
+    """ffprobe 的 format_name（可能是 `mov,mp4,m4a,3gp,3g2,mj2` 这种一长串）→ 给人看的短名。"""
+    f = (fmt or "").lower()
+    if not f:
+        return ""
+    if "mpegts" in f:
+        return "MPEG-TS"
+    if "webm" in f and "matroska" not in f:
+        return "WEBM"
+    if "matroska" in f:
+        return "MKV"
+    if "mp4" in f or f.startswith("mov"):
+        return "MP4"
+    if "flv" in f:
+        return "FLV"
+    if "avi" in f:
+        return "AVI"
+    return f.split(",")[0].upper()
 
 
 _VID_EXT = (".mp4", ".mkv", ".webm", ".flv", ".mov", ".m4v")
@@ -5240,6 +5309,9 @@ def _to_mp4(src: Path, dest: Path) -> Path:
     """把 yt-dlp 落下来的任意容器原流转成 .mp4（不重编码）。
 
     浏览器 <video> 放不了 MPEG-TS，哪怕文件已经叫 .mp4 也得按真容器判断。
+    转完还要再验一次真容器：以前只认 returncode，一旦转封装悄悄失败（或
+    `tmp.replace(dest)` 没落地），盘上就留下一个「叫 .mp4 的 TS」——
+    ffprobe 读得出时长，于是被当成下好了，可点开就是黑的、播不了。
     """
     exe = _ffmpeg()
     kind = _container_of(src) if exe else ""
@@ -5247,20 +5319,32 @@ def _to_mp4(src: Path, dest: Path) -> Path:
         return src
     if exe:
         tmp = src.with_name(src.stem + ".remux.mp4")
-        try:
-            r = subprocess.run(
-                [exe, "-y", "-loglevel", "error", "-i", str(src), "-c", "copy",
-                 "-movflags", "+faststart", str(tmp)],
-                capture_output=True, timeout=3600, creationflags=_NO_WIN)
-            if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 1024:
+        # 先按普通转封装来；TS 里的 AAC 有时要 aac_adtstoasc 才能进 MP4，
+        # 所以失败了再来一趟带这个 bitstream filter 的。
+        tries = [
+            [exe, "-y", "-loglevel", "error", "-i", str(src), "-c", "copy",
+             "-movflags", "+faststart", str(tmp)],
+            [exe, "-y", "-loglevel", "error", "-i", str(src), "-c", "copy",
+             "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", str(tmp)],
+        ]
+        for cmd in tries:
+            try:
+                tmp.unlink(missing_ok=True)
+                r = subprocess.run(cmd, capture_output=True, timeout=3600,
+                                   creationflags=_NO_WIN)
+                if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 1024:
+                    _say(f"转 MP4 失败 {src.name}: {r.stderr[:160]!r}")
+                    continue
+                if "mpegts" in _container_of(tmp):
+                    _say(f"转出来的还是 TS {src.name}，再试一次")
+                    continue
                 if src != dest:
                     src.unlink(missing_ok=True)
                 tmp.replace(dest)
                 return dest
-            _say(f"转 MP4 失败 {src.name}: {r.stderr[:160]!r}")
-            tmp.unlink(missing_ok=True)
-        except Exception as exc:
-            _say(f"转 MP4 异常 {src.name}: {exc!r}")
+            except Exception as exc:
+                _say(f"转 MP4 异常 {src.name}: {exc!r}")
+        tmp.unlink(missing_ok=True)
     if src != dest:
         try:
             src.replace(dest)
@@ -5318,11 +5402,9 @@ async def _download_ytdlp(url: str, path: Path, referer: str = "",
             why = _stop_why(key)
             if why and not stopped:
                 stopped = why
-                try:
-                    if proc.returncode is None:
-                        proc.kill()
-                except Exception:
-                    pass
+                _dl_kill(key)
+                # 子进程被一起杀了管道也就关了；这里还是不指望 EOF，直接跳出去
+                break
             try:
                 raw = await asyncio.wait_for(proc.stdout.readline(), timeout=1.5)
             except asyncio.TimeoutError:
@@ -5336,15 +5418,26 @@ async def _download_ytdlp(url: str, path: Path, referer: str = "",
                 bits = line.split("|")
                 if len(bits) >= 3 and prog is not None:
                     got, total = _as_int(bits[1]), _as_int(bits[2])
+                    fi = _as_int(bits[4]) if len(bits) > 4 else 0
+                    fc = _as_int(bits[5]) if len(bits) > 5 else 0
                     if got:
                         prog["written"] = got
                     if total:
                         prog["total"] = total
+                    # HLS 原生下载器不报 total_bytes（NA），只能靠分片计数。分片号是
+                    # 准的，直接用；字节数只用来算速度，别拿估算总长当分母（会跳）。
+                    if fc and fi <= fc:
+                        prog["frag_done"] = fi
+                        prog["frag_total"] = fc
                 continue
             tail.append(line)
             if len(tail) > 40:
                 tail.pop(0)
-        rc = await proc.wait()
+        try:
+            rc = await asyncio.wait_for(proc.wait(), timeout=8)
+        except asyncio.TimeoutError:
+            # 管道上还有别的持有者时 wait 可能不返回，别让 worker 一直吊着
+            rc = -1
     finally:
         _dl_procs.get(key, set()).discard(proc)
     if stopped:
@@ -5588,6 +5681,17 @@ async def _dl_worker_loop() -> None:
             # .pN 文件堆在目录里，看着像没下完，还白占几百 MB）。
             # 注意只能清分片，不能连成品一起删。
             _drop_parts_only(path)
+            if not is_hls:
+                # 直链也有给 TS 的（服务器回 video/mp2t，或者干脆叫 .mp4）。
+                # 字节数对、时长也读得出来，但 <video> 放不了 MPEG-TS ——
+                # 用户看到的就是「已完成却播不了」。这里按真容器判一次，
+                # 是 TS 就地转封装（不重编码、不重下）。
+                _kind = await asyncio.to_thread(_container_of, path)
+                if "mpegts" in _kind:
+                    _say(f"这条直链给的是 TS，转成 MP4：{path.name}")
+                    path = await asyncio.to_thread(_to_mp4, path, path)
+                    key = str(path)
+                    save_state()
             if is_hls:
                 # HLS 拼出来的是 MPEG-TS，转成 MP4 才能在应用里直接播/拖进度
                 out = await asyncio.to_thread(_remux_ts, path)
@@ -5932,6 +6036,9 @@ async def downloads():
         d["eta"] = None
         d["written"] = 0
         d["total"] = 0
+        # 分片进度是给「没有总字节数」的 HLS 用的；同一份记录会被反复加工，
+        # 上一轮的 frag 不清掉，切回按字节算的时候会残留一个过期的「片段 x/y」。
+        d.pop("frag", None)
         d["started"] = None
         if prog is not None:
             if prog["status"] == "done":
@@ -5956,6 +6063,12 @@ async def downloads():
                 d["queue"] = 0
             d["pct"] = round(100.0 * prog.get("written", 0) / prog.get("total", 1), 1) \
                 if prog.get("total") else 0
+            # HLS 走 yt-dlp 时没有 total_bytes，用分片序号算进度：2100 片下到第 300 片
+            # 就是 14.3%，比「一直 0% + 转圈」有用得多。
+            ft = int(prog.get("frag_total") or 0)
+            if ft and not prog.get("total"):
+                d["pct"] = round(100.0 * min(ft, int(prog.get("frag_done") or 0)) / ft, 1)
+                d["frag"] = [int(prog.get("frag_done") or 0), ft]
             d["written"] = prog.get("written", 0)
             d["total"] = prog.get("total", 0)
             d["started"] = prog.get("started")
@@ -6117,7 +6230,15 @@ def _dl_cancel_one(raw: str) -> bool:
         _state["downloads"] = [x for x in _state["downloads"] if x.get("path") != key]
         save_state()
         return True
-    if prog and prog.get("status") == "queued":
+    if prog and prog.get("status") == "downloading":
+        # 在下的：记录立刻撤掉，界面上马上消失；_dl_cancel 标记留着，
+        # worker 收到 _DlStop 还会再清一遍分片（那边是幂等的）。
+        _progress.pop(key, None)
+        _drop_after_kill(Path(key))
+        _state["downloads"] = [x for x in _state["downloads"] if x.get("path") != key]
+        save_state()
+        _say(f"已取消 {Path(key).name}")
+    elif prog and prog.get("status") == "queued":
         # 还在排队：记录立刻撤掉，但 cancelled 标记要留着 ——
         # 队列里那个 (url, path) 元组迟早会被 worker 拿走，标记撤了它就当成
         # 新任务重新开下（实测分片又长回来）。让 worker 走 cancelled 分支收场。
@@ -6920,7 +7041,9 @@ def _ffprobe_meta(path: str) -> dict:
             "bitrate": int(v.get("bit_rate") or d.get("format", {}).get("bit_rate") or 0) or None,
             "duration": round(float(d.get("format", {}).get("duration") or 0), 1) or None,
             "acodec": (a.get("codec_name") or "").upper() if a else None,
-            "asample": int(a.get("sample_rate") or 0) or None if a else None}
+            "asample": int(a.get("sample_rate") or 0) or None if a else None,
+            # 真容器名（别拿扩展名糊人：.mp4 里面装 TS 的时候，<video> 一样放不了）
+            "container": _container_label(d.get("format", {}).get("format_name") or "")}
     if _sig is not None:
         _META_CACHE[path] = (_sig[0], _sig[1], dict(_res))
     return _res

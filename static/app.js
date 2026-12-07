@@ -177,7 +177,12 @@ const jumpTitle = i => (i < 3 ? '后退 ' : '前进 ') + fmtStep(jumpSteps[i]) +
 const jumpStepValue = i => (i < 3 ? -1 : 1) * jumpSteps[i];
 
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  // 带 JSON body 的 POST 一律补上 Content-Type。少写一次后端就认不出 body
+  // （FastAPI 会把它当成字符串，报 dict_type 422），这种漏一个按钮就失灵。
+  const o = opts ? { ...opts } : {};
+  const hasBody = typeof o.body === 'string' && o.body.length > 0;
+  if (hasBody) o.headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+  const r = await fetch(path, o);
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
   return r.json();
 }
@@ -1935,6 +1940,14 @@ async function openPlaylist(listId, keepView) {
   };
 }
 
+// HLS 走 yt-dlp 时后端拿不到总字节数，只能靠分片计数报进度。
+// 有分母就画正常百分比；只有分片数就画分片进度，别让条子一直钉在 0。
+function dlFrac(x) {
+  const pct = Math.max(0, Math.min(100, x.pct || 0));
+  const frag = Array.isArray(x.frag) ? x.frag : null;
+  return { pct, frag, label: frag ? `${frag[0]}/${frag[1]}` : '' };
+}
+
 function dlStatusText(x) {
   if (x.status === 'queued') return `排队中 · 第 ${x.queue || 1} 位`;
   if (x.status === 'paused') return '已暂停' + (x.pct ? ` · ${x.pct.toFixed(1)}%` : '');
@@ -1942,7 +1955,10 @@ function dlStatusText(x) {
   if (x.status === 'failed') return '失败' + (x.error ? `：${x.error}` : '');
   if (typeof x.status === 'string' && x.status.startsWith('downloading')) {
     const p = x.status.slice('downloading'.length).trim();
-    return p ? `下载中 ${p}` : '下载中…';
+    if (p) return `下载中 ${p}`;
+    // HLS 分片下载没有总字节数，用分片计数顶上去，别只显示「下载中…」
+    if (Array.isArray(x.frag)) return `下载中 · 片段 ${x.frag[0]}/${x.frag[1]}`;
+    return '下载中…';
   }
   return x.status || '';
 }
@@ -2259,7 +2275,7 @@ function playLocal(x, opts) {
         ['帧率', m.fps ? `${m.fps} fps` : ''],
         ['码率', m.bitrate ? `${(m.bitrate / 1000000).toFixed(1)} Mbps` : ''],
         ['时长', m.duration ? `${Math.floor(m.duration / 60)}:${String(Math.round(m.duration % 60)).padStart(2, '0')}` : ''],
-        ['容器', m.ext ? `.${m.ext.toUpperCase()}` : ''],
+        ['容器', m.container || (m.ext ? `.${m.ext.toUpperCase()}` : '')],
         ['修改', m.modified || ''],
       ].filter(r => r[1]);
       el.innerHTML = rows.map(([k, v]) => `<div class="meta-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
@@ -2392,7 +2408,7 @@ function metaCells(m) {
   if (m.fps) cells.push(['帧率', `${m.fps} fps`]);
   if (m.bitrate) cells.push(['码率', fmtSpeed(m.bitrate).replace('B/s', 'bps')]);
   if (m.duration) cells.push(['时长', fmtDur(m.duration)]);
-  if (m.ext) cells.push(['容器', m.ext.toUpperCase()]);
+  if (m.container || m.ext) cells.push(['容器', m.container || m.ext.toUpperCase()]);
   if (m.modified) cells.push(['修改', m.modified]);
   return cells.map(([k, v]) => `<span><i>${esc(k)}</i>${esc(String(v))}</span>`).join('');
 }
@@ -3264,7 +3280,8 @@ function dlqRowHtml(x) {
   const bar = (live || paused)
     ? `<div class="dlq-bar${paused ? ' paused' : ''}"><i style="width:${pct || 1}%"></i></div>`
     : '<div class="dlq-bar idle"></div>';
-  const sizeLine = (live || paused) && x.total ? ` · ${sizeText(x.written || 0)} / ${sizeText(x.total)}` : '';
+  const fragTxt = (live || paused) && Array.isArray(x.frag) ? ` · 片段 ${x.frag[0]}/${x.frag[1]}` : '';
+  const sizeLine = (live || paused) && x.total ? ` · ${sizeText(x.written || 0)} / ${sizeText(x.total)}${fragTxt}` : fragTxt;
   const right = live
     ? `<b>${x.pct ? `${x.pct.toFixed(1)}%` : '…'}</b><span>${
       [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || '连接中'}</span>`
@@ -3299,9 +3316,10 @@ function dlqTileHtml(x) {
     ? `<img src="${cs}" alt="" loading="lazy" onerror="this.style.display='none';this.parentElement.classList.add('noimg')">`
     : '<i class="dlq-ph">🎬</i>';
   const sizeLine = (live || paused) && x.total ? ` · ${sizeText(x.written || 0)} / ${sizeText(x.total)}` : '';
+  const fragTxt = (live || paused) && Array.isArray(x.frag) ? `片段 ${x.frag[0]}/${x.frag[1]}` : '';
   const spd = live
-    ? [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || '连接中'
-    : paused ? (x.pct ? `已下 ${x.pct.toFixed(1)}%` : '等继续') : `第 ${x.queue || 1} 位`;
+    ? [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : '', fragTxt].filter(Boolean).join(' · ') || '连接中'
+    : paused ? (x.pct ? `已下 ${x.pct.toFixed(1)}%` : (fragTxt || '等继续')) : `第 ${x.queue || 1} 位`;
   return `<article class="dlq-tile${live ? ' live' : paused ? ' paused' : ' que'}" data-path="${esc(x.path)}" title="${esc(x.title || x.name || '')}\n${esc(spd)}">
     <div class="dlq-tile-thumb">
       ${thumb}
@@ -3424,7 +3442,7 @@ async function refreshDlDyn() {
   const items = (d.items || []).filter(inScope);
   // written 按 MB 粒度进签名：分块池下载时 pct 老长时间不动，字节变了也要让队列区动起来
   const sig = JSON.stringify(items.map(x => [x.path, x.status, x.exists,
-    Math.round((x.written || 0) / 1048576)]));
+    Math.round((x.written || 0) / 1048576), x.pct, x.frag || 0]));
   if (sig !== dlSig) { dlSig = sig; renderDownloads(); return; }
   dlSig = sig;
   await refreshDlQueue(d);
@@ -3447,9 +3465,12 @@ async function refreshDlDyn() {
     const num = row.querySelector('.dlq-num b');
     if (num) num.textContent = live ? (pct ? pct.toFixed(1) + '%' : '…') : '暂停';
     const meta = row.querySelector('.dlq-meta');
-    if (meta && x.total) {
+    if (meta && (x.total || Array.isArray(x.frag))) {
       const base = meta.textContent.split(' · ')[0] || '';
-      meta.textContent = `${base} · ${sizeText(x.written || 0)} / ${sizeText(x.total)}`;
+      const fragTxt = Array.isArray(x.frag) ? ` · 片段 ${x.frag[0]}/${x.frag[1]}` : '';
+      meta.textContent = x.total
+        ? `${base} · ${sizeText(x.written || 0)} / ${sizeText(x.total)}${fragTxt}`
+        : `${base}${fragTxt}`;
     }
     const spd = row.querySelector('.dlq-num span');
     if (spd && live) spd.textContent = [fmtSpeed(x.speed),
@@ -3609,6 +3630,8 @@ async function renderDownloads() {
   const shut = queueIsShut();
   const tiles = queueIsTiles();
   const sumTxt = dlqSumHtml(d, items);
+  // 这条横条只属于「⏬ 下载中」这一页。「✓ 已完成」页要干净地翻列表，
+  // 上面不许再压一条正在下载的横条；想看进度就点那颗「下载中」。
   const dlqBlock = state.dlPage !== 'done' ? `<section class="dlq-sec${shut ? ' shut' : ''}${tiles ? ' tiles' : ''}" id="dlqSec">
       <div class="dlq-sechead">
         <span class="dlq-secsum" id="dlqSum">${sumTxt}</span>
