@@ -1,0 +1,36 @@
+# 只提交源码：数据、二进制、缓存、本机临时脚本都不进版本库
+# ── 个人数据：11677 个文件 / 13.9 GB，绝对不能进 git ──
+data/
+
+# ── 大体积二进制（打包时用 _pkgbuild.py 从别处拷）──
+tools/*.exe
+tools/*.zip
+upstream/
+
+# ── 缓存 / 运行时产物 ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# ── 本机临时排查脚本 ──
+_q*.py
+_t*.py
+_v[0-9]*.py
+_chk*.py
+_ver*.py
+_readme*.py
+_*.txt
+
+# ── 快捷方式（路径写死在本机）──
+*.lnk
+
+# ── 编辑器 / 系统 ──
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.log

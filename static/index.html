@@ -1,0 +1,202 @@
+<!doctype html>
+
+<html lang="zh-CN">
+
+<head>
+
+<meta charset="utf-8" />
+
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+
+<title>Han1meViewer PC</title>
+
+<link rel="icon" href="/static/icon-h.ico" sizes="any" />
+
+<link rel="icon" type="image/png" sizes="256x256" href="/static/icon-h-256.png" />
+
+<link rel="apple-touch-icon" href="/static/icon-h-256.png" />
+
+<link rel="manifest" href="/static/manifest.webmanifest" />
+
+<meta name="theme-color" content="#db202c" />
+
+<link rel="stylesheet" href="/static/style.css?v=315" />
+
+</head>
+
+<body>
+
+<div class="app">
+
+  <aside class="sidebar">
+
+    <div class="brand" id="brandBtn" role="button" tabindex="0" title="点击收起侧栏"><img class="brand-mark" src="/static/icon-h-256.png" alt="Han1meViewer" width="34" height="34" /><div><strong>Han1meViewer</strong><small>PC 版 · 本地客户端</small></div></div>
+
+    <button id="accChip" class="account">
+
+      <img id="accAvatar" alt="" src="/static/avatar.png" />
+
+      <span><strong id="accName">未登录</strong><small id="accSub">点这里登录</small></span>
+
+    </button>
+
+    <div class="side-scroll">
+
+    <nav>
+
+      <button data-nav="home" class="active">🏠 首页</button>
+
+      <button data-nav="search">🔍 搜索</button>
+
+      <button data-nav="account">👤 账号</button>
+
+      <button data-nav="favorites">⭐ 收藏</button>
+
+      <button data-nav="saves">🕒 稍后观看</button>
+
+      <button data-nav="subscriptions">🔔 订阅</button>
+
+      <button data-nav="playlists">📚 清单</button>
+
+      <button data-nav="history">🕘 历史</button>
+
+      <button data-nav="downloads">📥 下载</button>
+
+        <button data-nav="linkdl" title="粘链接交给 yt-dlp 下（hsex.men / missav / bilibili / youtube …）">🔗 外部链接下载</button>
+
+        <div id="customNav"></div>
+
+    </nav>
+
+    <div class="side-foot">
+
+      <button id="appearFold" class="side-fold" type="button" aria-expanded="1"
+              aria-controls="appearBox" title="点击展开 / 收起外观和字号（主题、背景图、暗度、字号）">
+        <span class="fold-name">外观和字号</span><span class="fold-caret" aria-hidden="1">▾</span>
+      </button>
+
+      <div class="appear-box shut" id="appearBox">
+
+        <div class="theme-sw" id="themeSw">
+
+          <button data-mode="dark" class="on" title="深色背景">🌙 黑</button>
+
+          <button data-mode="light" title="浅色背景">☀ 白</button>
+
+          <button data-mode="photo" title="用自己选的图片当背景">🖼 图</button>
+
+        </div>
+
+        <div class="bgrow">
+
+          <button id="bgPick" class="mini" title="选一张本地图片当背景">🖼 选图片</button>
+
+          <button id="bgClear" class="mini" title="去掉背景图" disabled>✕</button>
+
+        </div>
+
+        <label>背景暗度 <b id="bgDimVal" class="bgdim-val" title="单击回到默认 45%，双击输入任意数字（0–100）">45%</b></label>
+
+        <input id="bgDim" type="range" min="0" max="100" step="1" value="45" />
+
+        <label>字号 <b id="uiFsVal" class="bgdim-val" title="单击回到默认 100%，双击输入任意百分比（80–160）">100%</b></label>
+
+        <input id="uiFs" type="range" min="80" max="160" step="5" value="100" title="整页字放大 / 缩小（含灰色小字）；Ctrl+滚轮是整页缩放，两个不冲突" />
+
+      </div>
+
+      <input id="bgFile" type="file" accept="image/*" hidden />
+
+      <button id="setFold" class="side-fold" type="button" aria-expanded="0"
+              aria-controls="setBox" title="点击展开 / 收起站点与连接（站点、Cookie、代理）">
+        <span class="fold-name">站点与连接</span><span class="fold-caret" aria-hidden="1">▾</span>
+      </button>
+
+      <div class="appear-box shut" id="setBox">
+
+      <fieldset class="setbox">
+
+        <label>站点</label>
+
+        <select id="baseSelect"></select>
+
+        <label>Cookie</label>
+
+        <input id="cookieInput" placeholder="可选，粘贴 Cookie" type="password" />
+
+        <button id="loginBtn" class="mini">登录账号</button>
+
+        <label>代理</label>
+
+        <input id="proxyInput" placeholder="http://127.0.0.1:7897" />
+
+        <button id="saveSettings" class="mini savebar">保存设置（站点 / Cookie / 代理）</button>
+
+      </fieldset>
+
+      </div>
+
+      <button id="netTest" class="mini">网络诊断</button>
+
+      <div id="netResult" class="hint"></div>
+
+      <p class="hint">数据仅保存在本机 data 目录</p>
+
+    </div>
+
+    </div>
+
+  </aside>
+
+  <div class="side-grip" id="sideGrip" title="点一下收起侧栏；按住往右拖可以把侧栏加宽；双击恢复默认宽度"><span>‹</span></div>
+
+  <div class="side-grip side-grip-r" id="sideGripR"></div>
+
+  <button id="sideStub" class="side-stub" title="展开侧栏"><span>›</span></button>
+
+
+
+  <main class="main">
+
+    <header class="topbar">
+
+      <button id="sideBtn" class="sidebtn" title="展开侧栏">☰</button>
+
+      <div class="searchbar"><input id="globalSearch" placeholder="搜索视频、作者或标签…" /><button id="searchBtn">搜索</button></div>
+
+      <nav id="topNav" class="topnav" aria-label="侧栏导航"></nav>
+
+      <div class="top-actions"><button id="zoomOut" class="zoombtn" title="缩小页面（也可以 Ctrl + 滚轮）">−</button><button id="zoomVal" class="zoombtn zoomval" title="点击回到 100%">100%</button><button id="zoomIn" class="zoombtn" title="放大页面（也可以 Ctrl + 滚轮）">+</button><button id="detailFull" class="zoombtn fsbtn" title="整个页面全屏（也可以按 F11）">全屏</button><button id="selBtn" title="批量选择下载">☑ 批量下载</button><button id="backBtn" title="返回">←</button><button id="reloadBtn" title="刷新">↻</button></div>
+
+    </header>
+
+    <div id="view" class="view"></div>
+
+  </main>
+
+</div>
+
+
+
+<div id="player" class="player hidden">
+
+  <div class="player-bar"><span id="playerTitle">播放器</span><div><select id="qualitySelect"></select><button id="downloadBtn">下载当前清晰度</button><button id="closePlayer">关闭 ✕</button></div></div>
+
+  <video id="videoEl" controls autoplay playsinline></video>
+
+</div>
+
+
+
+<script src="/static/hls.min.js"></script>
+
+<script src="/static/app.js?v=315"></script>
+
+</body>
+
+</html>
+
+
+
+
+
