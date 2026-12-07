@@ -1080,12 +1080,12 @@ set HAN1ME_PC_DATA=D:\我的记录\hanime
 那之后更新、甚至换一整个新包，记录都在 `D:\我的记录\hanime` 里。
 
 打包时（`_pkgbuild.py --zip`）会顺手写
-`Han1meViewer-PC-update.zip`（`tools\` 是几个几十 MB 的二进制，默认不带，加 `--with-tools` 才带），
+`Han1meViewer-PC-update.zip`（`tools\` 默认不带，加 `--with-tools` 才带），
 同一次还出全量的 `Han1meViewer-PC-portable.zip`。
 
 ### 从 GitHub 拿源码跑（仓库里没有的东西）
 
-仓库只放源码：`data\`、`tools\` 都在 `.gitignore` 里（一个是运行后自己长出来的用户数据，一个是几十 MB 的二进制依赖，都不该进版本库）。所以克隆下来要自己补两样：
+仓库只放源码：`data\` 是运行后自己长出来的目录，`tools\` 是 ffmpeg / ffprobe / yt-dlp 这几个二进制，两者都在 `.gitignore` 里。所以克隆下来要自己补两样：
 
 ```
 git clone <仓库地址> Han1meViewer-PC
