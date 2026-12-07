@@ -1105,6 +1105,38 @@ py -3 app.py --window
 
 `git` 拉下来的 `static\index.html` 末尾的 `?v=` 是构建时写死的版本号，缓存靠它刷；自己改过前端又想立刻看到效果，把两处 `?v=` 改成新的就行（`_bump.py <版本>` 那类小脚本就是干这个的）。
 
+### 右栏收起之后，那一条列得真的让出来（v323）
+
+窄窗那几条媒体查询是这么写的：
+
+```css
+@media (max-width:1180px) {
+  .watch:has(.watch-side .pl-list) { grid-template-columns: minmax(0,1fr) 300px; }
+}
+```
+
+而「收起右栏」只是一句 `.watch.side-shut { grid-template-columns: minmax(0,1fr) }`。
+两边权重不一样：`(0,3,0)` 压 `(0,2,0)`。面板确实 `display:none` 了，可那 250~300px
+的**列还空占着** —— 播放器没变宽，右边留一条空带子，看着像「点了收起没反应」。
+
+补两条同权重的把它按住：
+
+```css
+.watch.side-shut:has(.watch-side .pl-list) { grid-template-columns: minmax(0, 1fr); }
+.watch.watch-solo.side-shut:has(.solo-side) { grid-template-columns: minmax(0, 1fr); }
+```
+
+实测（在线详情页一张 7 条清单，收起前后的舞台宽度）：
+
+| 窗口宽 | 展开 | 收起 |
+| --- | --- | --- |
+| 1500 | 1016 / 396 | **1438**（满） |
+| 1100 | 718 / 300 | **1038** |
+| 980 | 648 / 250 | **918** |
+| 900 | 568 / 250 | **838** |
+
+收起后舞台宽度正好等于整行宽度，中间没有空列。
+
 ### 本机记录：导出 / 导入（`账号` 页最下面那栏）
 
 镜像站 `hanime19` 没有登录区，所以收藏、稍后观看、赞 / 踩、订阅的作者、播放清单、观看纪录、
