@@ -949,7 +949,7 @@ v305 把排序档位也变成「每个合集自己的」：`localStorage['soloSo
 
 便携版自带 Python 和 ffmpeg，重下一整包要两百多 MB。现在多一条窄路：
 
-1. 把 `Han1meViewer-PC-更新包.zip`（十几 MB）放到安装目录，或解压成 `更新包\` 文件夹
+1. 把 `Han1meViewer-PC-update.zip`（1.3 MB）放到安装目录，或解压成 `更新包\` 文件夹
 2. 双击 **`更新PC版.cmd`**
 
 脚本 `update-pc.ps1` 干这些事：
@@ -978,8 +978,8 @@ set HAN1ME_PC_DATA=D:\我的记录\hanime
 那之后更新、甚至换一整个新包，记录都在 `D:\我的记录\hanime` 里。
 
 打包时（`_pkgbuild.py --zip`）会顺手写
-`Han1meViewer-PC-更新包.zip`（`tools\` 是几个几十 MB 的二进制，默认不带，加 `--with-tools` 才带），
-同一次还出全量的 `Han1meViewer-PC-便携版.zip`。
+`Han1meViewer-PC-update.zip`（`tools\` 是几个几十 MB 的二进制，默认不带，加 `--with-tools` 才带），
+同一次还出全量的 `Han1meViewer-PC-portable.zip`。
 
 ### 从 GitHub 拿源码跑（仓库里没有的东西）
 
