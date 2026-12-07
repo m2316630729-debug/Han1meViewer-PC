@@ -14,20 +14,23 @@ Windows 桌面端客户端：本地 FastAPI 服务 + 内嵌 WebView2 原生窗�
 
 | 文件 | 大小 | 什么时候下它 |
 | --- | --- | --- |
-| `Han1meViewer-PC-便携版.zip` | 约 190 MB | **第一次用，下这个。** 自带 Python 运行时和 ffmpeg / ffprobe / yt-dlp，解压就能跑 |
-| `Han1meViewer-PC-更新包.zip` | 约 1.4 MB | 已经在用旧版，只想换程序文件 |
+| `Han1meViewer-PC-portable.zip` | 约 190 MB | **第一次用，下这个。** 自带 Python 运行时和 ffmpeg / ffprobe / yt-dlp，解压就能跑 |
+| `Han1meViewer-PC-update.zip` | 约 1.4 MB | 已经在用旧版，只想换程序文件 |
 
-**三步打开：**
+**四步打开：**
 
-1. 把 zip 解压到任意目录，比如 `D:\Han1meViewer-PC`
-2. 双击目录里的 `启动PC版.cmd`
-3. 窗口自己弹出来；想关直接关窗口，没反应就双击 `结束PC版.cmd`
+1. 右键 zip → 属性 → 勾上「解除锁定」→ 确定（浏览器下载的包会被 Windows 打「来自 Internet」标记，
+   不解除的话偶尔会被 SmartScreen 拦，或者 WebView2 打死不肯加载页面）
+2. 解压到任意目录，比如 `D:\Han1meViewer-PC`
+3. 双击目录里的 `启动PC版.cmd`
+4. 窗口自己弹出来；想关直接关窗口，没反应就双击 `结束PC版.cmd`
 
 不用装 Python，不用装浏览器。窗口用系统自带的 Microsoft Edge WebView2 运行时
 （装了 Edge 就有）；万一没有会自动退回 Edge 无边框窗口，再没有就用默认浏览器
 打开本机地址 `http://127.0.0.1:8788/`。系统要求 Windows 10 / 11 64 位。
 
-**以后更新**：把新的 `Han1meViewer-PC-更新包.zip` 放进程序目录，双击 `更新PC版.cmd`——
+**以后更新**：把新的 `Han1meViewer-PC-update.zip` 放进程序目录（不用改名，
+浏览器另存成 `Han1meViewer-PC-update (1).zip` 也能认出），双击 `更新PC版.cmd`——
 白名单只覆盖 `app.py` / `static\` / `README-PC.md` / `使用说明.txt` / `update-pc.ps1`，
 先备份到 `备份\<旧版本>-<时间>\`，新 `app.py` 语法过不去就整份回退，
 **`data\` 全程不碰**：下载好的片子、收藏、历史、清单、cookie、设置全留着。

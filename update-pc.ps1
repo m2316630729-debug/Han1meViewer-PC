@@ -2,7 +2,10 @@
 # data\ 一个字节都不动 —— 下载、收藏、历史、清单、cookie、设置全留着。
 #
 # 用法：
-#   1. 把「更新包.zip」或解压出来的「更新包」文件夹放到本目录
+#   1. 把更新包放到本目录，认这几种：
+#      Han1meViewer-PC-update.zip（GitHub Release 下下来的就是这个名）
+#      更新包.zip / Han1meViewer-PC-更新包.zip / 任何名字里带 update 的 zip
+#      或者解压出来的「更新包」文件夹
 #   2. 双击「更新PC版.cmd」
 #   也可以指定路径：powershell -ExecutionPolicy Bypass -File update-pc.ps1 -Pack D:\x\更新包.zip
 param(
@@ -34,16 +37,33 @@ function Get-Ver($file) {
 }
 
 # 1) 找更新包
+#    浏览器从 GitHub Release 另存下来会变成 Han1meViewer-PC-update (1).zip 这种名字，
+#    所以固定名之后还要按关键字兜一层，别让人手动改名。
 if (-not $Pack) {
-  $z = Join-Path $root '更新包.zip'
-  $d = Join-Path $root '更新包'
-  if (Test-Path -LiteralPath $z) { $Pack = $z }
-  elseif (Test-Path -LiteralPath $d) { $Pack = $d }
+  $tries = @(
+    '更新包.zip',
+    'Han1meViewer-PC-update.zip',
+    'Han1meViewer-PC-更新包.zip',
+    '更新包'
+  )
+  foreach ($n in $tries) {
+    $p = Join-Path $root $n
+    if (Test-Path -LiteralPath $p) { $Pack = $p; break }
+  }
+  if (-not $Pack) {
+    $hit = Get-ChildItem -LiteralPath $root -Filter '*.zip' -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -match 'update' } |
+      Sort-Object LastWriteTime -Descending |
+      Select-Object -First 1
+    if ($hit) { $Pack = $hit.FullName }
+  }
 }
 if (-not $Pack -or -not (Test-Path -LiteralPath $Pack)) {
-  Say '没找到更新包：把「更新包.zip」或者解压出来的「更新包」文件夹放到这个目录里，再双击一次。'
+  Say '没找到更新包：把 Han1meViewer-PC-update.zip 放到这个目录里，再双击一次。'
+  Say '（也认 更新包.zip 和 解压出来的「更新包」文件夹）'
   exit 1
 }
+Say ('用这个更新包：' + (Split-Path -Leaf $Pack))
 
 # 2) 先停程序：窗口走正常关窗流程，残留进程按命令行兜底
 Say '先把这个程序关掉…'
