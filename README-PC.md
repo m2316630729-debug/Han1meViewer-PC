@@ -966,16 +966,20 @@ dl|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes
 _PART_RE = re.compile(r"(?:\.(?:p\d+(?:\.tmp)?|join|part|ytdl)|-Frag\d+)$", re.I)
 ```
 
-### 「已完成」页也挂住在下的任务（v319）
+### 队列横条只属于「⏬ 下载中」那一页（v319 的取向）
 
-原来队列区只在 `dlPage !== 'done'` 时渲染，默认停在「✓ 已完成」，于是进了下载页看不到进度，
-想瞄一眼得再点「⏬ 下载中」。现在改成只要还有在下的任务，队列就铺在上面：
+一开始试过「只要还有在下的任务，就把队列横条铺到 ✓ 已完成 页上」，用一句
+`const showQueue = state.dlPage !== 'done' || liveItems.length > 0;` 就够了。
+真铺上去之后发现「✓ 已完成」页被压得只剩两三行可翻，列表翻不动，所以**又退回去了**：
 
 ```js
-const showQueue = state.dlPage !== 'done' || liveItems.length > 0;
+// 这条横条只属于「⏬ 下载中」这一页。「✓ 已完成」页要干净地翻列表，
+// 上面不许再压一条正在下载的横条；想看进度就点那颗「下载中」。
+const dlqBlock = state.dlPage !== 'done' ? `<section class="dlq-sec...` : '';
 ```
 
-一条在下的都没有时，这一块整个不出现，跟以前一样干净。
+在下几条不在横条上体现，而是挂在页签本身的角标上 —— `⏬ 下载中<small>${active}</small>`，
+一眼就能看到还有几条在跑，点一下才进那一页。既知道进度，也不挤列表。
 
 ### 点了「取消」，那条任务要真的停（v319a / v319b）
 

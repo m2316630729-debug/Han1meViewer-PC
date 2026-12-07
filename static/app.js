@@ -1940,14 +1940,6 @@ async function openPlaylist(listId, keepView) {
   };
 }
 
-// HLS 走 yt-dlp 时后端拿不到总字节数，只能靠分片计数报进度。
-// 有分母就画正常百分比；只有分片数就画分片进度，别让条子一直钉在 0。
-function dlFrac(x) {
-  const pct = Math.max(0, Math.min(100, x.pct || 0));
-  const frag = Array.isArray(x.frag) ? x.frag : null;
-  return { pct, frag, label: frag ? `${frag[0]}/${frag[1]}` : '' };
-}
-
 function dlStatusText(x) {
   if (x.status === 'queued') return `排队中 · 第 ${x.queue || 1} 位`;
   if (x.status === 'paused') return '已暂停' + (x.pct ? ` · ${x.pct.toFixed(1)}%` : '');
