@@ -484,11 +484,26 @@ html[data-theme="light"] .net-row .net-mode, html[data-theme="light"] .net-row .
 
 .searchbar input { flex:1; min-width:0; background:transparent; border:0; color:var(--text); padding:9px 13px; outline:none; font-size:calc(13px * var(--ui-fs, 1)); }
 
+.searchbar-field input { padding-right: 13px; }
+/* 有叉的时候才给右侧让位，没叉时输入区保持原来的宽度 */
+.searchbar-field.has-clr input { padding-right: calc(28px * var(--ui-fs, 1)); }
+
 .searchbar input::placeholder { color:#6a6a6a; }
 
 .searchbar button { border:0; padding:0 20px; cursor:pointer; color:#dcdcdc; background:#242424; font-size:calc(13px * var(--ui-fs, 1)); flex:0 0 auto; white-space:nowrap; }
 
 .searchbar button:hover { background:#2e2e2e; }
+
+/* 顶栏搜索框里的一键清除叉：压在输入框右端，不占输入宽度，有内容才出现 */
+.searchbar-field { position:relative; flex:1 1 auto; min-width:0; display:flex; }
+.searchbar-field input { flex:1 1 auto; min-width:0; }
+.searchbar .search-clr { position:absolute; top:50%; right:calc(4px * var(--ui-fs, 1)); transform:translateY(-50%);
+  width:calc(20px * var(--ui-fs, 1)); height:calc(20px * var(--ui-fs, 1)); padding:0;
+  display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
+  color:#8b8b8b; background:transparent; border:0; border-radius:50%;
+  font-size:calc(12px * var(--ui-fs, 1)); line-height:1; }
+.searchbar .search-clr:hover { color:#fff; background:#333; }
+.searchbar .search-clr[hidden] { display:none !important; }
 
 .top-actions { margin-left:auto; display:flex; gap:6px; }
 
@@ -2429,6 +2444,10 @@ html[data-theme="light"] .searchbar button { background: #e8e8f0; color: #33333c
 
 html[data-theme="light"] .searchbar button:hover { background: #dcdce6; }
 
+html[data-theme="light"] .searchbar .search-clr { background: transparent; color: #8a8a96; }
+
+html[data-theme="light"] .searchbar .search-clr:hover { background: #dcdce6; color: #1b1b21; }
+
 html[data-theme="light"] .thumb,
 
 html[data-theme="light"] .dl-thumb,
@@ -4098,7 +4117,20 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   background: rgba(128,128,128,.10); }
 .tcf-q::placeholder { color: var(--muted, #999); }
 .tcf-q:focus { outline: none; border-color: #2a6cff; }
-.tcf-col.col-shut .tcf-q { display: none; }
+/* 搜索框右边的一键清除叉：有内容才出现，压在输入框右侧 */
+.tcf-qwrap { position: relative; display: block; margin: 0 0 6px; }
+.tcf-qwrap .tcf-q { margin: 0; padding-right: 26px; }
+.tcf-qclr { position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  width: 18px; height: 18px; line-height: 1; padding: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: calc(11px * var(--ui-fs, 1)); font-family: inherit;
+  color: var(--muted, #888); background: rgba(128,128,128,.18);
+  border: 0; border-radius: 50%; opacity: .9; }
+.tcf-qclr:hover { color: #fff; background: #d9534f; opacity: 1; }
+.tcf-qclr[hidden] { display: none !important; }
+/* 关掉 WebView 自带的搜索框叉，只留自己画的那个，免得两个叉并排 */
+.tcf-q::-webkit-search-cancel-button, .tcf-q::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.tcf-col.col-shut .tcf-q, .tcf-col.col-shut .tcf-qwrap { display: none; }
 .dl-tagchip[hidden], .tc-group[hidden], .tcf-qnone[hidden] { display: none !important; }
 .tcf-qnone { padding: 10px 2px; }
 /* 新建合集：选标签时实时预览会进合集的视频，缩略图点一下就能试播 */

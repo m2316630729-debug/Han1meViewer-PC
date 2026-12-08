@@ -850,6 +850,7 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
   pushView('search');
   const mySeq = viewSeq;
   document.getElementById('globalSearch').value = q;
+  document.getElementById('globalSearch').dispatchEvent(new Event('input'));
   view.innerHTML = `<div class="loading">搜索中…</div>`;
   const qs = new URLSearchParams({ q, page: String(page) });
   tags.forEach(t => qs.append('tags', t));
@@ -3936,6 +3937,25 @@ async function renderTagCollPage(allItems) {
       if (!col) return;
       const k = key + (inp.dataset.q || '');
       inp.value = state.tcfQ[k] || '';
+      // 搜索框右边挂一个一键清空的叉，输入为空的时候藏起来
+      let wrap = inp.parentElement;
+      if (!wrap || !wrap.classList.contains('tcf-qwrap')) {
+        wrap = document.createElement('div');
+        wrap.className = 'tcf-qwrap';
+        inp.parentElement.insertBefore(wrap, inp);
+        wrap.appendChild(inp);
+      }
+      let clr = wrap.querySelector('.tcf-qclr');
+      if (!clr) {
+        clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'tcf-qclr';
+        clr.title = '清除搜索';
+        clr.textContent = '✕';
+        wrap.appendChild(clr);
+      }
+      const kick = () => { clr.hidden = !inp.value; };
+      clr.hidden = !inp.value;
       const apply = () => {
         const q = inp.value.trim().toLowerCase();
         const box = col.querySelector('.tc-pick');
@@ -3961,8 +3981,16 @@ async function renderTagCollPage(allItems) {
           box.appendChild(none);
         }
         none.hidden = !q || shown > 0;
+        kick();
       };
       inp.oninput = () => { state.tcfQ[k] = inp.value; apply(); };
+      clr.onclick = (ev) => {
+        ev.stopPropagation();
+        inp.value = '';
+        state.tcfQ[k] = '';
+        apply();
+        inp.focus();
+      };
       // 点搜索框不要把整栏的点击事件带跑，也不让空格翻页
       inp.onclick = (ev) => ev.stopPropagation();
       inp.onkeydown = (ev) => ev.stopPropagation();
@@ -7272,6 +7300,26 @@ document.addEventListener('click', e => {
 });document.getElementById('accChip').onclick = () => showAccount();
 document.getElementById('loginBtn').onclick = () => showAccount();
 document.getElementById('searchBtn').onclick = () => showSearch(document.getElementById('globalSearch').value.trim(), 1, []);
+// 顶栏搜索框右边的一键清除叉：有内容才出现，点一下清空并把焦点交回输入框
+(() => {
+  const gs = document.getElementById('globalSearch');
+  const gc = document.getElementById('searchClr');
+  if (!gs || !gc) return;
+  const syncClr = () => {
+    gc.hidden = !gs.value;
+    const fld = gs.closest('.searchbar-field');
+    if (fld) fld.classList.toggle('has-clr', !!gs.value);
+  };
+  gs.addEventListener('input', syncClr);
+  gs.addEventListener('change', syncClr);
+  gc.onclick = () => {
+    gs.value = '';
+    syncClr();
+    gs.focus();
+  };
+  gc.onmousedown = (ev) => ev.preventDefault();
+  syncClr();
+})();
 loadGenres();
 
 // ── 侧栏收起/展开：点左上角标志收起，顶栏左侧 ☰ 展开，状态记在 localStorage
