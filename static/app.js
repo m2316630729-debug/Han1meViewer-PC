@@ -5570,9 +5570,9 @@ async function openVideo(code, opts) {
     };
     document.getElementById('detailDl').onclick = e => {
       const b = e.currentTarget;
-      // 已下载 / 下载中：不再跳到下载页打断浏览，只提示当前状态
+      // 已下载 / 下载中：点它跳到下载页并锁定这一条（goDlForCode 会摊平并闪烁定位）
       if (b.classList.contains('dl-done') || b.classList.contains('dl-busy')) {
-        toast(b.classList.contains('dl-busy') ? '这部正在下载，可在顶栏 📥 下载里看进度' : '这一档已经下好了，可在顶栏 📥 下载里找到');
+        goDlForCode(v.code);
         return;
       }
       dlNow(b);
