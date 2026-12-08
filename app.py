@@ -39,7 +39,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v336"
+APP_VER = "v338"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -8119,8 +8119,25 @@ def _dl_by_path(raw: str) -> dict[str, Any] | None:
     return None
 
 
+def _tag_family_map() -> dict[str, set[str]]:
+    """标签别名族：官方标签的 value / label 互为别名（無碼 ↔ 无码），
+    下载视频里存的是页面原样的写法，合集里存的是目录里的写法，两边要靠这一层对齐。"""
+    try:
+        _, alias = load_tag_catalog()
+    except Exception:
+        return {}
+    fam: dict[str, set[str]] = {}
+    for name, canon in alias.items():
+        s = fam.setdefault(str(canon), set())
+        s.add(str(canon))
+        s.add(str(name))
+    return fam
+
+
 def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
-    want = set(str(x) for x in (coll.get("tags") or []) if str(x).strip())
+    want = [str(x) for x in (coll.get("tags") or []) if str(x).strip()]
+    fam = _tag_family_map()
+    want_sets = [fam.get(w, {w}) | {w} for w in want]
     pinned = set(str(x) for x in (coll.get("pinned") or []) if str(x).strip())
     excluded = set(str(x) for x in (coll.get("excluded") or []) if str(x).strip())
     out: list[dict[str, Any]] = []
@@ -8129,11 +8146,17 @@ def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
         if not path or path in excluded:
             continue
         tags = set(str(x) for x in (d.get("tags") or []) if str(x).strip())
-        if path in pinned or (want and tags & want):
-            out.append({"path": path, "title": d.get("title") or d.get("name") or Path(path).stem,
+        # 交集判定：每个绑定的标签都要有（别名族里任意一种写法都算命中）
+        hit = bool(want_sets) and all(tags & ws for ws in want_sets)
+        if path in pinned or hit:
+            nm = d.get("name") or Path(path).name
+            out.append({"path": path, "name": nm,
+                        "title": d.get("title") or nm or Path(path).stem,
                         "cover": d.get("cover") or "", "code": d.get("code") or "",
                         "genre": d.get("genre") or "", "author": d.get("author") or "",
+                        "quality": d.get("quality") or "",
                         "size": int(d.get("size") or 0), "status": d.get("status") or "done",
+                        "exists": Path(path).is_file(),
                         "tags": sorted(tags), "manual": path in pinned})
     out.sort(key=lambda x: x["title"])
     return out

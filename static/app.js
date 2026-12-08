@@ -2123,7 +2123,7 @@ function soloBindSideHeight(stage, side) {
 function playLocal(x, opts) {
   opts = opts || {};
   if (!x.exists) { toast('文件不在磁盘上了'); return; }
-  const ext = (x.name.split('.').pop() || '').toLowerCase();
+  const ext = ((x.name || x.path || '').split('.').pop() || '').toLowerCase();
   if (ext === 'ts') { toast('这是旧的 .ts 分片文件，浏览器放不了，用「打开」交给系统播放器', 6000); return; }
   // 从「▶ 播放全部」进来时带着整个合集：播放器下方按顺序列出来，播完自动接下一集
   const baseQ = (Array.isArray(opts.queue) && opts.queue.length) ? opts.queue : null;
@@ -3725,10 +3725,12 @@ async function renderTagCollPage(allItems) {
   </div>`;
   const collHtml = colls.map(c => {
     const items = c.items || [];
+    const playable = items.filter(it => it.exists);
     return `<section class="tc-card" data-id="${esc(c.id)}">
       <div class="tc-hd">
         <b>${esc(c.name)}</b><span class="tc-cnt">${items.length} 个</span>
         <span class="tc-sp"></span>
+        <button class="mini on" data-act="tc-play" title="从这个合集的第一个视频开始连播">▶ 播放（${playable.length}）</button>
         <button class="mini" data-act="tc-edit">✎ 改名/标签</button>
         <button class="mini danger" data-act="tc-del">🗑 删合集</button>
       </div>
@@ -3763,13 +3765,15 @@ async function renderTagCollPage(allItems) {
         </div>
       </div>
     </div>
-    <div class="tc-create">
-      <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span></div>
+    <div class="tc-list">${collHtml || '<div class="empty">还没有标签合集。下面起个名字、选几个标签就能建一个。</div>'}</div>
+    <div class="tc-create" id="tcCreateBox">
+      <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span><span class="tc-sp"></span><button class="mini" id="tcCreateTog">🏷 选标签</button></div>
       <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
-      <div id="tcPick">${pickListHtml('data-v', v => preset.has(v))}</div>
+      <div class="tc-create-body">
+        <div id="tcPick">${pickListHtml('data-v', v => preset.has(v))}</div>
+      </div>
       <div class="tc-row"><button class="mini on" id="tcCreate">创建合集</button><span class="hint" id="tcPicked">${preset.size ? `已按勾选视频预选 ${preset.size} 个标签` : '点上面的标签选中，可多选'}</span></div>
-    </div>
-    <div class="tc-list">${collHtml || '<div class="empty">还没有标签合集。上面起个名字、选几个标签就能建一个。</div>'}</div>`;
+    </div>`;
   const picked = new Set(preset);
   const pickedEl = document.getElementById('tcPicked');
   const pickRoot = document.getElementById('tcPick');
@@ -3909,6 +3913,20 @@ async function renderTagCollPage(allItems) {
     };
   }
   const refresh = () => renderTagCollPage(allItems);
+  const tcTog = document.getElementById('tcCreateTog');
+  const tcBox = document.getElementById('tcCreateBox');
+  const applyCreateShut = () => {
+    if (!tcBox || !tcTog) return;
+    tcBox.classList.toggle('shut-pick', !!state.tcCreateShut);
+    tcTog.textContent = state.tcCreateShut ? '🏷 选标签' : '▲ 收起标签';
+  };
+  if (state.tcCreateShut === undefined) state.tcCreateShut = true;   // 默认收起，合集列表直接露出来
+  applyCreateShut();
+  if (tcTog) tcTog.onclick = (ev) => {
+    ev.stopPropagation();
+    state.tcCreateShut = !state.tcCreateShut;
+    applyCreateShut();
+  };
   view.querySelectorAll('.tc-pages .dl-page').forEach(b => b.onclick = () => {
     const p = b.dataset.dlpage || 'done';
     if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(); }
@@ -3926,6 +3944,18 @@ async function renderTagCollPage(allItems) {
   view.querySelectorAll('.tc-card').forEach(card => {
     const id = card.dataset.id;
     const coll = colls.find(c => c.id === id);
+    // 封面+标题点一下就从这个合集连播（跟筛选结果栏的手感一致）
+    const cardItems = (coll && coll.items || []).filter(it => it.exists && it.path);
+    const playFrom = (el) => {
+      if (!cardItems.length) { toast('这个合集里还没有能播的视频'); return; }
+      const path = el && el.closest('.tc-item') ? el.closest('.tc-item').dataset.path : '';
+      const at = Math.max(0, cardItems.findIndex(it => it.path === path));
+      if (typeof playLocal === 'function') playLocal(cardItems[at], { queue: cardItems, index: at, keepOrder: true, autoplay: true });
+    };
+    card.querySelectorAll('[data-act="tc-play"]').forEach(b => b.onclick = (ev) => { ev.stopPropagation(); playFrom(null); });
+    card.querySelectorAll('.tc-item').forEach(itEl => {
+      itEl.onclick = (ev) => { if (ev.target.closest('.tc-rm')) return; playFrom(itEl); };
+    });
     card.querySelectorAll('[data-act="tc-edit"]').forEach(b => b.onclick = async () => {
       const name = (card.querySelector('b').textContent || '').trim();
       const cur = new Set(coll.tags || []);
