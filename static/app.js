@@ -3654,18 +3654,20 @@ async function renderTagCollPage(allItems) {
   if (!state.tcFilterTags) state.tcFilterTags = new Set();
   if (!state.tcFilterView) state.tcFilterView = 'tiles';
   if (state.tcFilterShut === undefined) state.tcFilterShut = false;
-  // 筛选区的标签面板（和「新建合集」的勾选互不影响）
-  const filterPickHtml = () => {
+  // 标签面板拆成两栏：官方标签 / 视频自带的非官方标签（互不混排）
+  const officialPickHtml = (attr, isOn) => {
     const groups = (lib.groups || []).map(g => {
       const tags = (g.tags || []);
       if (!tags.length) return '';
       return `<div class="tc-group"><h4>${esc(g.title)}</h4><div class="tc-tags">${tags.map(t =>
-        `<span class="dl-tagchip${state.tcFilterTags.has(String(t.value)) ? ' on' : ''}" data-ft="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
+        `<span class="dl-tagchip${isOn(String(t.value)) ? ' on' : ''}" ${attr}="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
     }).filter(Boolean).join('');
-    const extra = extraTags.length ? `<div class="tc-group tc-extra"><h4>📺 视频自带标签 <small style="font-weight:400;opacity:.7">（非官方）</small></h4><div class="tc-tags">${extraTags.map(t =>
-      `<span class="dl-tagchip${state.tcFilterTags.has(String(t.value)) ? ' on' : ''}" data-ft="${esc(t.value)}" title="${t.n} 个视频带这个标签">${esc(t.label)} <i class="tc-n">${t.n}</i></span>`).join('')}</div></div>` : '';
-    return (groups + extra) || '<div class="hint">标签库为空</div>';
+    return groups || '<div class="hint">官方标签库为空</div>';
   };
+  const extraPickHtml = (attr, isOn) => extraTags.length
+    ? `<div class="tc-group"><h4>📺 视频自带标签（非官方）</h4><div class="tc-tags">${extraTags.map(t =>
+        `<span class="dl-tagchip${isOn(String(t.value)) ? ' on' : ''}" ${attr}="${esc(t.value)}" title="${t.n} 个视频带这个标签">${esc(t.label)} <i class="tc-n">${t.n}</i></span>`).join('')}</div></div>`
+    : '<div class="hint">下载视频里没有非官方标签</div>';
   const tcfRowHtml = (x) => {
     const cover = x.cover
       ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>`
@@ -3682,18 +3684,11 @@ async function renderTagCollPage(allItems) {
   // 勾选里的视频标签做预填，方便「按已选视频的标签建合集」
   const preset = new Set();
   dlSel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => preset.add(t)); });
-  const pickHtml = (selected) => {
-    const groups = (lib.groups || []).map(g => {
-      const tags = (g.tags || []).filter(t => selected.includes(t.value) || true);
-      if (!tags.length) return '';
-      return `<div class="tc-group"><h4>${esc(g.title)}</h4><div class="tc-tags">${tags.map(t =>
-        `<span class="dl-tagchip${selected.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
-    }).filter(Boolean).join('');
-    // 把下载视频自带、但官方库里没有的标签（作品名/角色名）单列一组，也能选来建合集
-    const extra = extraTags.length ? `<div class="tc-group tc-extra"><h4>📺 视频自带标签 <small style="font-weight:400;opacity:.7">（非官方，来自下载视频）</small></h4><div class="tc-tags">${extraTags.map(t =>
-      `<span class="dl-tagchip${selected.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}" title="${t.n} 个视频带这个标签">${esc(t.label)} <i class="tc-n">${t.n}</i></span>`).join('')}</div></div>` : '';
-    return (groups + extra) || '<div class="hint">标签库为空（可先给视频打自定义标签）</div>';
-  };
+  // 官方 / 非官方两栏并排，非官方标签不再挤在官方分组下面
+  const pickListHtml = (attr, isOn) => `<div class="tc-picks">
+    <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
+    <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
+  </div>`;
   const collHtml = colls.map(c => {
     const items = c.items || [];
     return `<section class="tc-card" data-id="${esc(c.id)}">
@@ -3726,14 +3721,15 @@ async function renderTagCollPage(allItems) {
         <button class="mini" id="tcfToggle">${state.tcFilterShut ? '展开' : '收起'}</button>
       </div>
       <div class="tcf-body">
-        <div class="tc-pick tcf-pick" id="tcfPick">${filterPickHtml()}</div>
         <div class="tcf-results" id="tcfResults"></div>
+        <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+        <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
       </div>
     </div>
     <div class="tc-create">
       <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span></div>
       <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
-      <div class="tc-pick" id="tcPick">${pickHtml([...preset])}</div>
+      <div id="tcPick">${pickListHtml('data-v', v => preset.has(v))}</div>
       <div class="tc-row"><button class="mini on" id="tcCreate">创建合集</button><span class="hint" id="tcPicked">${preset.size ? `已按勾选视频预选 ${preset.size} 个标签` : '点上面的标签选中，可多选'}</span></div>
     </div>
     <div class="tc-list">${collHtml || '<div class="empty">还没有标签合集。上面起个名字、选几个标签就能建一个。</div>'}</div>`;
@@ -3748,7 +3744,7 @@ async function renderTagCollPage(allItems) {
   });
   // ===== 标签交集筛选 =====
   const tcfRoot = document.getElementById('tcfFilter');
-  const tcfPick = document.getElementById('tcfPick');
+  const tcfPick = tcfRoot;   // 两栏（官方/非官方）里的标签都在这里绑定
   const tcfResults = document.getElementById('tcfResults');
   const tcfCount = document.getElementById('tcfCount');
   const drawTcf = () => {
@@ -3821,7 +3817,7 @@ async function renderTagCollPage(allItems) {
       // 用一个内联小面板改名字 + 重选标签
       const box = card.querySelector('.tc-bind');
       box.innerHTML = `<div class="tc-editbox"><input class="tc-ename" value="${esc(name)}" maxlength="60" />
-        <div class="tc-pick">${pickHtml([...cur])}</div>
+        ${pickListHtml('data-v', v => cur.has(v))}
         <button class="mini on" data-act="tc-save">保存</button><button class="mini" data-act="tc-cancel">取消</button></div>`;
       const sel2 = new Set(cur);
       box.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
