@@ -3850,7 +3850,12 @@ async function renderTagCollPage(allItems) {
       b.textContent = shut ? '▶' : '◀ 收起';
       // 非官方栏收起后官方栏要占满剩余宽度：用容器 class 让 CSS 重分配列宽
       const colsBox = col.closest('.tcf-tagcols, .tc-picks');
-      if (colsBox) colsBox.classList.toggle('one-shut', !!colsBox.querySelector('.tcf-col.col-shut'));
+      const shutCount = colsBox.querySelectorAll('.tcf-col.col-shut').length;
+      colsBox.classList.toggle('one-shut', shutCount === 1);
+      colsBox.classList.toggle('both-shut', shutCount >= 2);
+      // 两栏全收起：整个标签区压成窄条，视频结果栏占过剩下的空间
+      const tcfFilter = document.getElementById('tcfFilter');
+      if (tcfFilter) tcfFilter.classList.toggle('cols-both-shut', shutCount >= 2 && colsBox.classList.contains('tcf-tagcols'));
     };
   });
   document.getElementById('tcfToggle').onclick = (ev) => {

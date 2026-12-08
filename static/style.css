@@ -4146,6 +4146,19 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tagcols.one-shut, .tc-picks.one-shut { grid-template-columns: minmax(0,1fr) 26px; }
 .tcf-tagcols.one-shut .tcf-col:not(.col-shut), .tc-picks.one-shut .tcf-col:not(.col-shut) { grid-column: 1; }
 .tcf-tagcols.one-shut .tcf-col.col-shut, .tc-picks.one-shut .tcf-col.col-shut { grid-column: 2; grid-row: 1; }
+/* 两栏全收起：各占一条 26px 竖条并排，不再互相叠 */
+.tcf-tagcols.both-shut, .tc-picks.both-shut { grid-template-columns: 26px 26px; gap: 8px; }
+.tcf-tagcols.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
+.tcf-tagcols.both-shut .tcf-col.col-shut:last-child { grid-column: 2; grid-row: 1; }
+.tc-picks.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
+.tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 2; grid-row: 1; }
+/* 竖条里的按钮压成小圆钮：缩 padding、字号，保证 26px 内完整显示 */
+.tcf-col.col-shut .tcf-colbtn { padding: 2px 3px; font-size: 10px; margin-left: 0; width: 20px; text-align: center;
+  overflow: hidden; text-overflow: clip; white-space: nowrap; }
+.tcf-col.col-shut .tcf-colhd { justify-content: center; }
+/* 两栏全收起时：标签区压成 64px 竖条，视频结果栏占过剩下的空间 */
+.tcf-filter.cols-both-shut .tcf-body { grid-template-columns: minmax(0, 1fr) 10px 64px !important; }
+.tcf-filter.cols-both-shut .tcf-splitter { display: none; }
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
 .tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
