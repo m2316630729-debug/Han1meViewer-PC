@@ -4110,15 +4110,23 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-filter { padding: 14px; border: 1px solid rgba(128,128,128,.3); border-radius: 12px; margin-bottom: 16px; }
 .tcf-hd { display: flex; align-items: center; gap: 10px; }
 .tcf-hd b { font-size: 15px; }
-.tcf-body { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr); gap: 14px; }
+.tcf-body { display: grid; grid-template-columns: minmax(0,1.1fr) 10px minmax(0,1.9fr); gap: 0; align-items: start; }
 .tcf-filter.shut .tcf-body { display: none; }
+.tcf-splitter { cursor: col-resize; align-self: stretch; min-height: 120px; position: relative;
+  background: rgba(128,128,128,.18); border-radius: 5px; margin: 8px 7px 0; transition: background .15s; }
+.tcf-splitter:hover, .tcf-splitter.drag { background: #2a6cff; }
+.tcf-splitter::after { content: '⋮'; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  color: var(--muted,#999); font-size: 13px; }
+.tcf-splitter:hover::after, .tcf-splitter.drag::after { color: #fff; }
+.tcf-tagcols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-width: 0; padding-left: 7px; }
 .tcf-col { min-width: 0; }
 .tcf-colhd { font-size: 12px; font-weight: 600; color: var(--muted, #999); margin: 8px 0 4px;
   padding-bottom: 4px; border-bottom: 1px solid rgba(128,128,128,.15); }
 .tcf-col-extra .tcf-colhd { color: #e8a33d; }
 .tcf-pick { max-height: 300px; margin: 8px 0 0; }
-.tcf-body > .tcf-col:not(.tcf-col-extra) .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
-.tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; }
+.tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
+.tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
+.tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
 .tc-picks { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
 .tc-editbox .tc-picks { margin: 8px 0; }
 .tcf-viewsw { display: inline-flex; gap: 3px; margin-bottom: 8px; }

@@ -2105,7 +2105,8 @@ function playLocal(x, opts) {
   const qkey = baseQ ? gkey(baseQ[0]) : '';
   let qmode = qkey ? soloSortOf(qkey) : soloSortMode();
   let qview = soloViewMode();
-  let q = baseQ ? soloOrdered(baseQ, qkey, qmode) : null;
+  // keepOrder：从筛选结果进来时按屏幕上的顺序放，不按合集自定义顺序重排
+  let q = baseQ ? (opts.keepOrder ? [...baseQ] : soloOrdered(baseQ, qkey, qmode)) : null;
   const qi = Math.max(0, Number(opts.index) || 0);
   state.current = null;
   const srcs = [{ quality: x.quality || '本地',
@@ -2176,7 +2177,7 @@ function playLocal(x, opts) {
   const paintQueue = () => {
     const host = document.getElementById('soloQhost');
     if (!host || !baseQ) return;
-    q = soloOrdered(baseQ, qkey, qmode);
+    q = opts.keepOrder ? [...baseQ] : soloOrdered(baseQ, qkey, qmode);
     host.innerHTML = soloQueueHtml(q, x.path, qmode, qview);
     fillSoloThumbs(host, q);
     const bar = host.querySelector('#soloQbar');
@@ -3722,8 +3723,11 @@ async function renderTagCollPage(allItems) {
       </div>
       <div class="tcf-body">
         <div class="tcf-results" id="tcfResults"></div>
-        <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
-        <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+        <div class="tcf-splitter" id="tcfSplitter" title="拖动调节左右栏宽"></div>
+        <div class="tcf-tagcols">
+          <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+        </div>
       </div>
     </div>
     <div class="tc-create">
@@ -3760,7 +3764,8 @@ async function renderTagCollPage(allItems) {
     const viewTiles = state.tcFilterView === 'tiles';
     const switcher = `<div class="tcf-viewsw dl-viewsw">
       <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
-      <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button></div>`;
+      <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>
+      <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放筛出的全部视频">▶ 播放全部（${hits.filter(x => x.exists).length}）</button></div>`;
     const body = !hits.length
       ? '<div class="hint">没有视频同时带这些标签</div>'
       : viewTiles
@@ -3773,10 +3778,22 @@ async function renderTagCollPage(allItems) {
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
+    const playable = hits.filter(x => x.exists);
+    const playAllBtn = document.getElementById('tcfPlayAll');
+    if (playAllBtn) playAllBtn.onclick = () => {
+      if (!playable.length) { toast('筛出的视频都不在磁盘上了'); return; }
+      if (typeof playLocal === 'function') playLocal(playable[0], { queue: playable, index: 0, keepOrder: true, autoplay: true });
+    };
     tcfResults.querySelectorAll('[data-file]').forEach(el => {
       const it = hits.find(x => x.path === el.dataset.file);
       if (!it) return;
-      el.ondblclick = () => { if (typeof playLocal === 'function') playLocal(it); };
+      const playFromResult = () => {
+      const at = hits.findIndex(h => h.path === it.path);
+      // 把筛选出的整组按屏幕顺序传给播放器，可点清单 / 上一集下一集 / 播完自动接
+      if (typeof playLocal === 'function') playLocal(it, { queue: hits, index: at, keepOrder: true, autoplay: true });
+    };
+    el.onclick = playFromResult;
+    el.ondblclick = playFromResult;
       const tagBtn = el.querySelector('.tcf-tagbtn');
       if (tagBtn) tagBtn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(it, tagBtn); };
     });
@@ -3793,6 +3810,38 @@ async function renderTagCollPage(allItems) {
     ev.currentTarget.textContent = state.tcFilterShut ? '展开' : '收起';
   };
   drawTcf();
+  // 左右栏宽自由拖拽：记住比例，下次进来还是你调的宽度
+  const splitter = document.getElementById('tcfSplitter');
+  if (splitter) {
+    const body = splitter.parentElement;
+    const applyRatio = () => {
+      let r = 0.48;
+      try { r = parseFloat(localStorage.getItem('tcfSplit') || '0.48') || 0.48; } catch (e) {}
+      r = Math.max(0.2, Math.min(0.8, r));
+      body.style.gridTemplateColumns = `${(r * 100).toFixed(2)}% 10px ${((1 - r) * 100 - 2).toFixed(2)}%`;
+    };
+    applyRatio();
+    splitter.onpointerdown = ev => {
+      ev.preventDefault();
+      splitter.setPointerCapture(ev.pointerId);
+      splitter.classList.add('drag');
+      const rect = body.getBoundingClientRect();
+      const move = e => {
+        let r = (e.clientX - rect.left) / rect.width;
+        r = Math.max(0.2, Math.min(0.8, r));
+        body.style.gridTemplateColumns = `${(r * 100).toFixed(2)}% 10px ${((1 - r) * 100 - 2).toFixed(2)}%`;
+      };
+      const up = e => {
+        splitter.classList.remove('drag');
+        splitter.onpointermove = null; splitter.onpointerup = null; splitter.onpointercancel = null;
+        const rect2 = body.getBoundingClientRect();
+        let r = (e.clientX - rect2.left) / rect2.width;
+        r = Math.max(0.2, Math.min(0.8, r));
+        try { localStorage.setItem('tcfSplit', String(r)); } catch (err) {}
+      };
+      splitter.onpointermove = move; splitter.onpointerup = up; splitter.onpointercancel = up;
+    };
+  }
   const refresh = () => renderTagCollPage(allItems);
   view.querySelectorAll('.tc-pages .dl-page').forEach(b => b.onclick = () => {
     const p = b.dataset.dlpage || 'done';
