@@ -22,6 +22,7 @@ import webbrowser
 from datetime import datetime
 from dataclasses import dataclass, asdict
 from concurrent.futures import ThreadPoolExecutor
+from curl_cffi import requests as _cffi
 from pathlib import Path
 from typing import Any, Optional
 import urllib.parse
@@ -37,7 +38,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v330"
+APP_VER = "v331"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -5890,6 +5891,9 @@ def _to_mp4(src: Path, dest: Path) -> Path:
 async def _download_ytdlp(url: str, path: Path, referer: str = "",
                           extra=None, key: str = "") -> Path:
     """调 yt-dlp 下任意站点（1700+ 个提取器），进度从 --progress-template 读。"""
+    if "v.hersav.me" in url:
+        await asyncio.to_thread(_hersav_download, path, url, referer, key)
+        return path
     exe = _ytdlp()
     if not exe:
         raise RuntimeError("没找到 yt-dlp.exe（便携包里的 tools\\yt-dlp.exe）")
@@ -6062,9 +6066,11 @@ def _missav321_source(url: str) -> tuple[str, str]:
 
     # 先验证再挑：hersav 那个 yt-dlp 取不到；跳 tip9527.jpg 的是诱饵
     fallback = ""
+    # hersav 是浏览器里真正能播的源（.jpeg 分片），优先它；其余地址大多跳诱饵图片。
     for u in cands:
         if "hersav" in u.lower():
-            continue
+            return u, title or code
+    for u in cands:
         if not fallback:
             fallback = u
         txt = grab(u)
@@ -6828,6 +6834,108 @@ def _dl_resume_one(raw: str) -> bool:
                 str(d.get("genre") or ""), mode=str(d.get("mode") or "curl"),
                 referer=str(d.get("referer") or ""), force=True)
     return True
+
+
+def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None:
+    """hersav.me 只认 Chrome 的 TLS 指纹，普通 curl/httpx 会被 RST；分片是 .jpeg 装的 TS。
+
+    流式按序写盘：32 并发取，但只在内存里留还没轮到的分片（最多几十 MB），
+    不把 1.4 GB 全攒进内存。取消时把整批 future 取消掉。
+    """
+    import threading
+    import base64
+    from urllib.parse import urljoin
+
+    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0")
+    hdrs = {"User-Agent": ua, "Referer": referer or "https://www.missav321.net/"}
+
+    def stopped():
+        k = (key or "").lower()
+        return bool(key in _dl_cancel or k in _dl_cancel)
+
+    sess = _cffi.Session(impersonate="chrome")
+    sess.headers.update(hdrs)
+    r = sess.get(m3u8, timeout=30)
+    r.raise_for_status()
+    body = r.content
+    if body[:5] != b"#EXTM":
+        try:
+            body = base64.b64decode(body)
+        except Exception:
+            pass
+    if body[:7] != b"#EXTM3U":
+        raise RuntimeError("hersav 清单不是 m3u8")
+    lines = [x.strip() for x in body.decode("utf-8", "replace").splitlines() if x.strip()]
+    names = [x for x in lines if x and not x.startswith("#")]
+    if not names:
+        raise RuntimeError("hersav 清单里没有分片")
+    segs = [urljoin(m3u8, x) for x in names]
+    total = len(segs)
+    prog = _progress.get(key)
+    if prog is not None:
+        prog["frag_total"] = total
+        prog["frag_done"] = 0
+
+    nworker = 32
+    inflight = {}
+    lock = threading.Lock()
+    done = 0
+    next_submit = 0
+    next_write = 0
+    last_error = [None]
+
+    def fetch(i):
+        if stopped():
+            raise _DlStop("cancelled")
+        ss = _cffi.Session(impersonate="chrome")
+        ss.headers.update(hdrs)
+        last = None
+        for _ in range(3):
+            if stopped():
+                raise _DlStop("cancelled")
+            try:
+                rr = ss.get(segs[i], timeout=45)
+                rr.raise_for_status()
+                return i, rr.content
+            except Exception as e:
+                last = e
+        raise RuntimeError(f"hersav 第 {i}/{total} 片下载失败：{last}")
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    ex = ThreadPoolExecutor(max_workers=nworker)
+    try:
+        with tmp.open("wb") as fp:
+            # 先填满窗口
+            while next_submit < min(nworker, total):
+                inflight[next_submit] = ex.submit(fetch, next_submit)
+                next_submit += 1
+            while next_write < total:
+                if stopped():
+                    raise _DlStop("cancelled")
+                f = inflight.pop(next_write)
+                try:
+                    i, data = f.result()
+                except _DlStop:
+                    raise
+                except Exception as e:
+                    last_error[0] = e
+                    raise RuntimeError(f"hersav 第 {next_write}/{total} 片失败：{e}")
+                fp.write(data)
+                del data
+                next_write += 1
+                done += 1
+                if prog is not None:
+                    prog["frag_done"] = done
+                if next_submit < total:
+                    inflight[next_submit] = ex.submit(fetch, next_submit)
+                    next_submit += 1
+        tmp.replace(dest)
+    finally:
+        for f in inflight.values():
+            f.cancel()
+        ex.shutdown(wait=False, cancel_futures=True)
 
 
 def _dl_cancel_one(raw: str) -> bool:

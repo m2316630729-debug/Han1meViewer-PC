@@ -4929,6 +4929,9 @@ async function openVideo(code, opts) {
     // 从本机清单点进来的：右栏用清单自己的顺序（站内的 playlist-scroll 是另一套系列）
     if (Array.isArray(opts.queue) && opts.queue.length) v.playlist = opts.queue;
     v._plQueue = (Array.isArray(opts.queue) && opts.queue.length) ? opts.queue : (v.playlist || []);
+    // 换片先把上一部片的清单勾选清掉：state.playlists 是全局的，
+    // 不清的话新片的面板会先按旧数据画出「+ 3D」这种假的未勾状态。
+    state.playlists = [];
     const cover = v.cover ? imgSrc(v.cover) : '';
     const src0 = (v.sources && v.sources[0]) || null;
     const qOpts = (v.sources || []).map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`).join('');
@@ -5205,6 +5208,10 @@ async function openVideo(code, opts) {
         save.classList.toggle('on', inSave);
         save.textContent = inSave ? '✓ 已在稍后观看' : '＋ 储存';
         state.playlists = a.playlists || [];
+        // 面板已经开着时要把新状态画出来：以前只在「点开按钮那一刻」画一次，
+        // 请求后到的话面板永远停在上一部片的清单上。
+        const p = document.getElementById('savePanel');
+        if (p && !p.classList.contains('hidden')) renderSavePanel();
       } catch (_) {}
     };
     const doVote = async (positive) => {
