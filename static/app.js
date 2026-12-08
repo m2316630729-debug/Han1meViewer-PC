@@ -2123,6 +2123,7 @@ function playLocal(x, opts) {
       </div>
       <div class="stage-bar">
         <select id="detailQuality" class="hidden">${srcs.map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`).join('')}</select>
+        <button id="localTags" class="ghost">🏷 标签</button>
         ${x.code ? `<button id="localSite" class="ghost">🌐 原界面</button>` : ''}
         <button id="localFolder" class="ghost">📂 文件夹</button>
         <button id="localOpen" class="ghost">▶ 用系统播放器</button>
@@ -2278,6 +2279,12 @@ function playLocal(x, opts) {
     .catch(() => { const el = document.getElementById('soloMeta'); if (el) el.textContent = '参数读取失败'; });
   const post = (ep, body) => api(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                        body: JSON.stringify(body) }).catch(e => toast(e.message));
+  const localTagsBtn = document.getElementById('localTags');
+  if (localTagsBtn) localTagsBtn.onclick = async () => {
+    let tags = [];
+    try { const r = await api('/api/download-tags?path=' + encodeURIComponent(x.path)); tags = r.tags || []; } catch (e) {}
+    openDlTagPop({ path: x.path, title: x.title || x.name, tags: tags }, localTagsBtn, () => {});
+  };
   document.getElementById('localFolder').onclick = () => post('/api/open-folder', { path: x.path });
   document.getElementById('localOpen').onclick = () => post('/api/open-file', { path: x.path });
   const siteBtn = document.getElementById('localSite');
@@ -3523,7 +3530,7 @@ async function _loadTagLib() {
   return _tagLibCache;
 }
 function closeDlTagPop() { if (_dlTagPop) { _dlTagPop.remove(); _dlTagPop = null; } }
-async function openDlTagPop(x, btn) {
+async function openDlTagPop(x, btn, afterSave) {
   if (!x || !x.path) return;
   closeDlTagPop();
   const lib = await _loadTagLib();
@@ -3578,7 +3585,7 @@ async function openDlTagPop(x, btn) {
     try {
       const r = await api('/api/download-tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path, tags: sel }) });
       x.tags = r.tags || sel;
-      toast('标签已保存'); closeDlTagPop(); renderDownloads();
+      toast('标签已保存'); closeDlTagPop(); if (afterSave) afterSave(); else renderDownloads();
     } catch (e) { toast('保存失败：' + e.message, 5000); b.disabled = false; b.textContent = '保存'; }
   };
   drawCur(); drawList();
