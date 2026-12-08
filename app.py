@@ -22,7 +22,6 @@ import webbrowser
 from datetime import datetime
 from dataclasses import dataclass, asdict
 from concurrent.futures import ThreadPoolExecutor
-from curl_cffi import requests as _cffi
 from pathlib import Path
 from typing import Any, Optional
 import urllib.parse
@@ -6853,6 +6852,10 @@ def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None
         k = (key or "").lower()
         return bool(key in _dl_cancel or k in _dl_cancel)
 
+    # curl_cffi 只在这条链路上需要；缺了它别的功能照常可用，
+    # 所以放在函数里导入，而不是模块顶层。
+    from curl_cffi import requests as _cffi
+
     sess = _cffi.Session(impersonate="chrome")
     sess.headers.update(hdrs)
     r = sess.get(m3u8, timeout=30)
@@ -6900,10 +6903,12 @@ def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None
     def get_session():
         sn = getattr(local, "s", None)
         if sn is None:
-            sn = _cffi.Session(impersonate="chrome")
+            sn = _ss.Session(impersonate="chrome")
             sn.headers.update(hdrs)
             local.s = sn
         return sn
+
+    _ss = _cffi
 
     def fetch(i):
         if stopped():
