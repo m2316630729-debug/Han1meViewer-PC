@@ -4243,7 +4243,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
 .tc-picks { display: grid; }
 .tc-editbox .tc-picks { margin: 8px 0; }
-.tcf-viewsw { display: inline-flex; gap: 3px; margin-bottom: 8px; }
+.tcf-viewsw { display: inline-flex; gap: 3px; margin-bottom: 8px; align-items: center; }
 .tcf-viewsw button { padding: 3px 10px; font-size: 12px; border: 1px solid rgba(128,128,128,.4);
   background: rgba(128,128,128,.1); color: inherit; border-radius: 6px; cursor: pointer; }
 .tcf-viewsw button.on { background: #2a6cff; color: #fff; border-color: #2a6cff; }
@@ -4263,6 +4263,34 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tags { display: flex; flex-wrap: wrap; gap: 3px; max-width: 55%; max-height: 32px; overflow: hidden; }
 .tcf-tag { padding: 1px 6px; border-radius: 8px; background: rgba(128,128,128,.15); font-size: 10px; white-space: nowrap; }
 .tcf-tag.hit { background: #2a6cff; color: #fff; }
+/* 勾选框：方块视图贴缩略图左上，列表视图占一行首列；未选中是灰圈，勾上是蓝底白勾 */
+.tcf-tile, .tcf-row { position: relative; }
+.tcf-check { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  border: 1px solid rgba(150,150,150,.65); background: rgba(0,0,0,.35); color: transparent;
+  font-size: 11px; line-height: 16px; text-align: center; cursor: pointer; box-sizing: border-box; }
+.tcf-check:hover { border-color: #6cf; }
+.tcf-check.on { background: #2a6cff; border-color: #2a6cff; color: #fff; }
+.tcf-tile .tcf-check { position: absolute; top: 4px; left: 4px; z-index: 3; opacity: .55; }
+.tcf-tile:hover .tcf-check, .tcf-tile .tcf-check.on { opacity: 1; }
+.tcf-tile.sel .tcf-thumb, .tcf-row.sel { outline: 2px solid #2a6cff; outline-offset: -2px; border-radius: 6px; }
+.tcf-row.sel { border-color: #2a6cff; background: rgba(42,108,255,.1); }
+.tcf-pin { position: absolute; top: 4px; right: 5px; font-style: normal; font-size: 12px; opacity: .9; }
+/* 结果栏工具条：勾选按钮跟视图切换排一行，右边留出播放全部 */
+.tcf-selbar { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; flex-wrap: wrap; }
+.tcf-selbar .hint { font-size: 11px; }
+.tcf-selbar b { color: #6cf; }
+.tcf-selbar button[disabled] { opacity: .45; cursor: default; }
+.tcf-selbar .mini { padding: 2px 7px; font-size: 11px; }
+/* 用勾选建合集的浮层：贴在工具条下面，不遮住结果 */
+.tcf-mk { border: 1px solid #2a6cff; border-radius: 10px; padding: 10px 12px; margin: 0 0 10px;
+  background: rgba(42,108,255,.08); display: flex; flex-direction: column; gap: 8px; }
+.tcf-mk-hd { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.tcf-mk-hd small { color: var(--muted, #999); font-size: 11px; }
+.tcf-mk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tcf-mk-row input { flex: 1 1 220px; min-width: 0; padding: 5px 8px; border-radius: 7px;
+  border: 1px solid rgba(128,128,128,.45); background: rgba(0,0,0,.25); color: inherit; font-size: 12px; }
+.tcf-mk-tags { display: flex; flex-wrap: wrap; gap: 5px; max-height: 92px; overflow-y: auto; }
+.tcf-mk-tags .dl-tagchip { cursor: pointer; }
 @media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
 @media (max-width: 900px) { .tcf-body, .tc-picks { grid-template-columns: 1fr; } .tcf-body > .tcf-col .tc-pick { border-right: 0; padding-right: 0; } }
 

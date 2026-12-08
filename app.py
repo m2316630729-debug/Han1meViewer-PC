@@ -39,7 +39,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v348"
+APP_VER = "v349"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -8204,12 +8204,15 @@ async def tag_colls_create(body: dict[str, Any]):
     if not name:
         raise HTTPException(400, "给合集起个名字")
     tags = _norm_tag_list(body.get("tags"))
-    if not tags:
+    pinned = [str(x) for x in (body.get("pinned") or []) if str(x).strip()]
+    excluded = [str(x) for x in (body.get("excluded") or []) if str(x).strip()]
+    if not tags and not pinned:
         raise HTTPException(400, "至少选一个标签")
     data = _tag_colls()
     cid = uuid.uuid4().hex[:12]
     data.insert(0, {"id": cid, "name": name[:60], "tags": tags,
-                    "pinned": [], "excluded": [], "at": time.time()})
+                    "pinned": list(dict.fromkeys(pinned)),
+                    "excluded": list(dict.fromkeys(excluded)), "at": time.time()})
     _save_tag_colls(data)
     return {"ok": True, "id": cid}
 
