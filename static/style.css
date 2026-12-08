@@ -4106,4 +4106,33 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tc-rm:hover { color: #f66; }
 .tc-editbox { padding: 8px; border: 1px dashed rgba(128,128,128,.4); border-radius: 8px; }
 .tc-editbox .tc-pick { max-height: 180px; }
+/* ===== 标签交集筛选 ===== */
+.tcf-filter { padding: 14px; border: 1px solid rgba(128,128,128,.3); border-radius: 12px; margin-bottom: 16px; }
+.tcf-hd { display: flex; align-items: center; gap: 10px; }
+.tcf-hd b { font-size: 15px; }
+.tcf-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.tcf-filter.shut .tcf-body { display: none; }
+.tcf-pick { max-height: 260px; margin: 8px 0 0; border-right: 1px solid rgba(128,128,128,.2); padding-right: 12px; }
+.tcf-results { min-height: 80px; max-height: 320px; overflow: auto; margin-top: 8px; }
+.tcf-viewsw { display: inline-flex; gap: 3px; margin-bottom: 8px; }
+.tcf-viewsw button { padding: 3px 10px; font-size: 12px; border: 1px solid rgba(128,128,128,.4);
+  background: rgba(128,128,128,.1); color: inherit; border-radius: 6px; cursor: pointer; }
+.tcf-viewsw button.on { background: #2a6cff; color: #fff; border-color: #2a6cff; }
+.tcf-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.tcf-tile { cursor: pointer; }
+.tcf-thumb { aspect-ratio: 16/9; background: rgba(128,128,128,.15); border-radius: 6px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center; }
+.tcf-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.tcf-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.tcf-list { display: flex; flex-direction: column; gap: 6px; }
+.tcf-row { display: flex; align-items: center; gap: 8px; padding: 5px; border: 1px solid rgba(128,128,128,.2);
+  border-radius: 8px; font-size: 12px; }
+.tcf-row .tcf-thumb { width: 60px; flex-shrink: 0; }
+.tcf-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.tcf-info b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcf-info span { color: var(--muted, #999); font-size: 11px; }
+.tcf-tags { display: flex; flex-wrap: wrap; gap: 3px; max-width: 55%; max-height: 32px; overflow: hidden; }
+.tcf-tag { padding: 1px 6px; border-radius: 8px; background: rgba(128,128,128,.15); font-size: 10px; white-space: nowrap; }
+.tcf-tag.hit { background: #2a6cff; color: #fff; }
+@media (max-width: 900px) { .tcf-body { grid-template-columns: 1fr; } .tcf-pick { border-right: 0; } }
 

@@ -3630,6 +3630,55 @@ async function renderTagCollPage(allItems) {
     .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
     .map(([value, n]) => ({ value, label: value, n }));
   const colls = d.colls || [];
+  // 标签匹配别名：官方标签的 value/label 可能不同（如 無碼/无码），视频 tags 里存的是其中一种
+  const alias = new Map();
+  const putAlias = (k, ...vals) => {
+    const s = new Set([...vals].filter(Boolean).map(String));
+    alias.set(String(k), s);
+  };
+  (lib.groups || []).forEach(g => (g.tags || []).forEach(t => {
+    const v = String(t.value), l = String(t.label || t.value);
+    putAlias(v, v, l); putAlias(l, v, l);
+  }));
+  extraTags.forEach(t => putAlias(t.value, t.value));
+  const hasAllTags = (videoTags, wanted) => {
+    const set = new Set((videoTags || []).map(String));
+    for (const w of wanted) {
+      const alts = alias.get(String(w)) || new Set([String(w)]);
+      let ok = set.has(String(w));
+      if (!ok) for (const a of alts) { if (set.has(a)) { ok = true; break; } }
+      if (!ok) return false;
+    }
+    return true;
+  };
+  if (!state.tcFilterTags) state.tcFilterTags = new Set();
+  if (!state.tcFilterView) state.tcFilterView = 'tiles';
+  if (state.tcFilterShut === undefined) state.tcFilterShut = false;
+  // 筛选区的标签面板（和「新建合集」的勾选互不影响）
+  const filterPickHtml = () => {
+    const groups = (lib.groups || []).map(g => {
+      const tags = (g.tags || []);
+      if (!tags.length) return '';
+      return `<div class="tc-group"><h4>${esc(g.title)}</h4><div class="tc-tags">${tags.map(t =>
+        `<span class="dl-tagchip${state.tcFilterTags.has(String(t.value)) ? ' on' : ''}" data-ft="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
+    }).filter(Boolean).join('');
+    const extra = extraTags.length ? `<div class="tc-group tc-extra"><h4>📺 视频自带标签 <small style="font-weight:400;opacity:.7">（非官方）</small></h4><div class="tc-tags">${extraTags.map(t =>
+      `<span class="dl-tagchip${state.tcFilterTags.has(String(t.value)) ? ' on' : ''}" data-ft="${esc(t.value)}" title="${t.n} 个视频带这个标签">${esc(t.label)} <i class="tc-n">${t.n}</i></span>`).join('')}</div></div>` : '';
+    return (groups + extra) || '<div class="hint">标签库为空</div>';
+  };
+  const tcfRowHtml = (x) => {
+    const cover = x.cover
+      ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>`
+      : '<i>🎬</i>';
+    const tags = (x.tags || []).slice(0, 10).map(t =>
+      `<span class="tcf-tag${state.tcFilterTags.has(String(t)) ? ' hit' : ''}">${esc(_tagLabel(t))}</span>`).join('');
+    return `<div class="tcf-row" data-file="${esc(x.path)}">
+      <div class="tcf-thumb">${cover}</div>
+      <div class="tcf-info"><b title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</b><span>${x.exists ? sizeText(x.size || 0) : '未就绪'}</span></div>
+      <div class="tcf-tags">${tags}</div>
+      <button class="mini tcf-tagbtn" title="打标签">🏷</button>
+    </div>`;
+  };
   // 勾选里的视频标签做预填，方便「按已选视频的标签建合集」
   const preset = new Set();
   dlSel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => preset.add(t)); });
@@ -3668,6 +3717,19 @@ async function renderTagCollPage(allItems) {
       <button class="dl-page" data-dlpage="busy">⏬ 下载中<small>${allItems.filter(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused')).length}</small></button>
       <button class="dl-page on" data-dlpage="tagcoll">🗂 标签合集</button>
     </div>
+    <div class="tcf-filter${state.tcFilterShut ? ' shut' : ''}" id="tcfFilter">
+      <div class="tcf-hd" id="tcfHd">
+        <b>🔎 标签筛选 <small style="font-weight:400;opacity:.7">选几个标签，列出同时带这些标签的视频（交集）</small></b>
+        <span class="tc-sp"></span>
+        <span id="tcfCount" class="hint"></span>
+        <button class="mini" id="tcfClear">清空</button>
+        <button class="mini" id="tcfToggle">${state.tcFilterShut ? '展开' : '收起'}</button>
+      </div>
+      <div class="tcf-body">
+        <div class="tc-pick tcf-pick" id="tcfPick">${filterPickHtml()}</div>
+        <div class="tcf-results" id="tcfResults"></div>
+      </div>
+    </div>
     <div class="tc-create">
       <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span></div>
       <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
@@ -3684,6 +3746,57 @@ async function renderTagCollPage(allItems) {
     el.classList.toggle('on', picked.has(v));
     pickedEl.textContent = picked.size ? `已选 ${picked.size} 个标签` : '点上面的标签选中，可多选';
   });
+  // ===== 标签交集筛选 =====
+  const tcfRoot = document.getElementById('tcfFilter');
+  const tcfPick = document.getElementById('tcfPick');
+  const tcfResults = document.getElementById('tcfResults');
+  const tcfCount = document.getElementById('tcfCount');
+  const drawTcf = () => {
+    const wanted = [...state.tcFilterTags];
+    // 同步 chip 选中态
+    tcfPick.querySelectorAll('[data-ft]').forEach(el => el.classList.toggle('on', state.tcFilterTags.has(el.dataset.ft)));
+    const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
+    tcfCount.textContent = wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签';
+    if (!wanted.length) {
+      tcfResults.innerHTML = `<div class="hint">点上面的标签，可多选；列出的视频会同时含有所有选中的标签。</div>`;
+      return;
+    }
+    const viewTiles = state.tcFilterView === 'tiles';
+    const switcher = `<div class="tcf-viewsw dl-viewsw">
+      <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
+      <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button></div>`;
+    const body = !hits.length
+      ? '<div class="hint">没有视频同时带这些标签</div>'
+      : viewTiles
+        ? `<div class="tcf-tiles">${hits.map(x => `<div class="tcf-tile" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
+             <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
+             <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
+           </div>`).join('')}</div>`
+        : `<div class="tcf-list">${hits.map(tcfRowHtml).join('')}</div>`;
+    tcfResults.innerHTML = switcher + body;
+    tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
+      state.tcFilterView = b.dataset.tcfview; drawTcf();
+    });
+    tcfResults.querySelectorAll('[data-file]').forEach(el => {
+      const it = hits.find(x => x.path === el.dataset.file);
+      if (!it) return;
+      el.ondblclick = () => { if (typeof playLocal === 'function') playLocal(it); };
+      const tagBtn = el.querySelector('.tcf-tagbtn');
+      if (tagBtn) tagBtn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(it, tagBtn); };
+    });
+  };
+  tcfPick.querySelectorAll('[data-ft]').forEach(el => el.onclick = () => {
+    const v = el.dataset.ft;
+    if (state.tcFilterTags.has(v)) state.tcFilterTags.delete(v); else state.tcFilterTags.add(v);
+    drawTcf();
+  });
+  document.getElementById('tcfClear').onclick = () => { state.tcFilterTags.clear(); drawTcf(); };
+  document.getElementById('tcfToggle').onclick = (ev) => {
+    state.tcFilterShut = !state.tcFilterShut;
+    tcfRoot.classList.toggle('shut', state.tcFilterShut);
+    ev.currentTarget.textContent = state.tcFilterShut ? '展开' : '收起';
+  };
+  drawTcf();
   const refresh = () => renderTagCollPage(allItems);
   view.querySelectorAll('.tc-pages .dl-page').forEach(b => b.onclick = () => {
     const p = b.dataset.dlpage || 'done';
