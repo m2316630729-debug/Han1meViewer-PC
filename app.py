@@ -6001,6 +6001,80 @@ def _is_missav(url: str) -> bool:
     return "missav." in (url or "").lower()
 
 
+def _is_missav321(url: str) -> bool:
+    """missav321.net 是另一套站：页面 fetch /private-test/<番号>/play 才给真源。"""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "missav321.net" or host.endswith(".missav321.net")
+
+
+def _missav321_source(url: str) -> tuple[str, str]:
+    """抓 /private-test/<番号>/play 的 playlist，挑一个真能出 #EXTM3U 的 m3u8。
+
+    页面里的 packer 混淆块解出来的 surrit uuid 是废的（直连 403、jmpres 跳图片），
+    浏览器实际播的是这个接口吐的 vckeepw / hersav 等地址。标题从页面 <title> 取。
+    """
+    try:
+        parts = urlparse(url)
+    except Exception:
+        raise RuntimeError("链接格式不对")
+    host = parts.netloc or "www.missav321.net"
+    base = "https://" + host
+    code = parts.path.strip("/").split("/")[-1]
+    if not code:
+        raise RuntimeError("链接里没有番号")
+
+    def grab(target: str, extra=None) -> str:
+        args = ["-A", UA, "-e", url, "--max-time", "25"]
+        if extra:
+            args += extra
+        r = _curl(args + [target], 45)
+        return r.stdout.decode("utf-8", "replace")
+
+    # 标题：页面 <title> 形如「AVOP-069 100人x中出上原亚衣 - MissAV | 免费高清AV在线看」
+    html = grab(url)
+    title = ""
+    m = re.search(r"<title>([^<]*)</title>", html, re.I)
+    if m:
+        title = re.sub(r"\s*[-|]\s*MissAV.*$", "", m.group(1), flags=re.I)
+    title = title or code
+    title = re.sub(r"[\\/:*?\"<>|!%^&()\[\];,]", " ", title)
+    title = re.sub(r"\s+", " ", title).strip(" .-")[:90]
+
+    # 真源：play 接口的 playlist
+    api = base + "/private-test/" + quote(code, safe="") + "/play"
+    body = grab(api, ["-H", "Accept: application/json"])
+    cands = []
+    try:
+        data = json.loads(body)
+        for x in (data.get("playlist") or []):
+            u = x.get("url", "")
+            if u and ("m3u8" in u.lower() or x.get("urlType") == "m3u8"):
+                cands.append(u)
+    except Exception:
+        pass
+    if not cands:
+        cands = re.findall(r'"url"\s*:\s*"(https?://[^"]+\.m3u8[^"]*)"', body)
+    if not cands:
+        raise RuntimeError("play 接口没吐出 m3u8（页面改版或番号不存在）")
+
+    # 先验证再挑：hersav 那个 yt-dlp 取不到；跳 tip9527.jpg 的是诱饵
+    fallback = ""
+    for u in cands:
+        if "hersav" in u.lower():
+            continue
+        if not fallback:
+            fallback = u
+        txt = grab(u)
+        if "#EXTM3U" in txt and "tip9527" not in txt and "piccdn" not in txt:
+            return u, title or code
+    if fallback:
+        return fallback, title or code
+    return cands[0], title or code
+
+
 def _missav_source(url: str) -> tuple[str, str]:
     """missav 详情页被 Cloudflare 拦，先借 microlink 拿渲染后的 DOM 再取 uuid。
 
@@ -6433,7 +6507,16 @@ async def download_link(body: dict[str, Any]):
     cover = str(body.get("cover") or "").strip()
     target = raw
     scraped = False
-    if _is_missav(raw):
+    skip_meta = False
+    if _is_missav321(raw):
+        try:
+            target, got = await asyncio.to_thread(_missav321_source, raw)
+            referer = referer or raw
+            title = title or got
+            skip_meta = True  # 标题已从页面拿到，别再拿 m3u8 当网页去问封面
+        except Exception as exc:
+            raise HTTPException(502, "取源失败：" + str(exc))
+    elif _is_missav(raw):
         try:
             target, got = await asyncio.to_thread(_missav_source, raw)
             referer = referer or "https://missav.live/"
@@ -6458,7 +6541,7 @@ async def download_link(body: dict[str, Any]):
                                     + "；包里也没有 yt-dlp.exe（tools\\yt-dlp.exe）")
     if not scraped and not _is_direct_media(raw) and not _ytdlp():
         raise HTTPException(500, "包里没有 yt-dlp.exe，先把它放进 tools\\")
-    if not scraped and not _is_direct_media(raw) and (not title or not cover):
+    if not scraped and not _is_direct_media(raw) and not skip_meta and (not title or not cover):
         m_title, m_thumb = await _ytdlp_meta(target, referer)
         title = title or m_title
         cover = cover or m_thumb
