@@ -4147,11 +4147,15 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tagcols.one-shut .tcf-col:not(.col-shut), .tc-picks.one-shut .tcf-col:not(.col-shut) { grid-column: 1; }
 .tcf-tagcols.one-shut .tcf-col.col-shut, .tc-picks.one-shut .tcf-col.col-shut { grid-column: 2; grid-row: 1; }
 /* 两栏全收起：各占一条 26px 竖条并排，不再互相叠 */
-.tcf-tagcols.both-shut, .tc-picks.both-shut { grid-template-columns: 26px 26px; gap: 8px; }
+.tcf-tagcols.both-shut, .tc-picks.both-shut { grid-template-columns: 26px; grid-template-rows: auto auto; gap: 6px; align-content: start; align-items: start; }
 .tcf-tagcols.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
-.tcf-tagcols.both-shut .tcf-col.col-shut:last-child { grid-column: 2; grid-row: 1; }
+.tcf-tagcols.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
 .tc-picks.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
-.tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 2; grid-row: 1; }
+.tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
+.tcf-tagcols.both-shut .tcf-col.col-shut .tcf-colhd,
+.tc-picks.both-shut .tcf-col.col-shut .tcf-colhd { height: auto; padding: 8px 0; }
+.tcf-tagcols.both-shut .tcf-col.col-shut,
+.tc-picks.both-shut .tcf-col.col-shut { height: auto; align-self: start; }
 /* 竖条里的按钮压成小圆钮：缩 padding、字号，保证 26px 内完整显示 */
 .tcf-col.col-shut .tcf-colbtn { padding: 2px 3px; font-size: 10px; margin-left: 0; width: 20px; text-align: center;
   overflow: hidden; text-overflow: clip; white-space: nowrap; }
