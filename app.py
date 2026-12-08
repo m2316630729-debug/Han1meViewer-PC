@@ -34,10 +34,12 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 APP_DIR = Path(__file__).resolve().parent
-STATIC_DIR = APP_DIR / "static"
+# 静态资源默认跟着包走；HAN1ME_PC_STATIC 可以把它指到别处
+# （安卓端 python 源码在 apk 的 zip 里，读不到同级 static，只能落到私有目录再指过来）。
+STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v334"
+APP_VER = "v335"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -5677,7 +5679,8 @@ def _dl_path(title: str, quality: str, is_hls: bool, author: str = "", genre: st
 
 def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: str = "",
                 author: str = "", genre: str = "", mode: str = "curl",
-                referer: str = "", force: bool = False) -> tuple[Path, bool]:
+                referer: str = "", force: bool = False,
+                             tags: list[str] | None = None) -> tuple[Path, bool]:
     """登记一条下载任务并塞进队列。
 
     去重：同一部片（同名文件已存在 / 已在排队或下载中 / 记录里同 code 已有完成文件）
@@ -5737,6 +5740,8 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
         # 继续下载：沿用原记录，只把状态和来源刷一下
         rec.update({"status": "queued", "src": url, "kind": "hls" if as_hls else "mp4",
                     "mode": mode, "referer": referer})
+        if tags:
+            rec["tags"] = list(dict.fromkeys(str(t) for t in tags if str(t).strip()))
     else:
         _state["downloads"].insert(0, {"name": path.name, "path": str(path), "status": "queued",
                                        "kind": "hls" if as_hls else "mp4",
@@ -5744,7 +5749,8 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                                        "author": _who_only(author) or path.parent.name,
                                        "genre": _genre_label(genre), "src": url,
                                        "mode": mode, "referer": referer,
-                                       "title": title or path.stem})
+                                       "title": title or path.stem,
+                                       "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip()))})
     save_state()
     _dl_queue.put_nowait((url, path))
     _dl_start_worker()
@@ -6450,7 +6456,8 @@ async def download(body: dict[str, Any]):
                                  str(body.get("code") or ""), str(body.get("cover") or ""),
                                  str(body.get("author") or ""), str(body.get("genre") or ""),
                                  mode=str(body.get("mode") or "curl"),
-                                 referer=str(body.get("referer") or ""))
+                                 referer=str(body.get("referer") or ""),
+                                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None)
     return {"ok": True, "path": str(path), "enqueued": enqueued,
             "duplicate": not enqueued}
 
@@ -6672,7 +6679,8 @@ async def download_batch(body: dict[str, Any]):
                         return {"code": code, "ok": False, "reason": "这个片子没有可下载的片源"}
                     title = v.title or titles.get(code) or code
                     path, enq = _dl_enqueue(src["url"], title, src.get("quality", ""), code,
-                                            v.cover or "", v.artist or "", v.genre or "")
+                                            v.cover or "", v.artist or "", v.genre or "",
+                                            tags=v.tags or None)
                     if not enq:
                         return {"code": code, "ok": True, "duplicate": True,
                                 "title": title, "path": str(path)}
@@ -6867,6 +6875,7 @@ async def downloads():
                          "genre": kind or "",
                          # 文件夹现在放的是视频名，不能再当作者用；作者只从下载记录里取
                          "author": "", "folder": parts[-1] if len(parts) >= 2 else "",
+                         "tags": [],
                          "size": p.stat().st_size, "exists": True, "queue": 0, "pct": 100,
                          "at": p.stat().st_mtime})
     _state["downloads"] = keep
@@ -8057,6 +8066,192 @@ async def pick_folder():
     if not picked:
         raise HTTPException(400, "没有选文件夹（没装图形组件时手动粘路径）")
     return {"ok": True, "path": picked}
+
+
+# ── 下载视频的标签 + 按标签归类的本地合集（v335）──────────────────────────
+# 跟「本地文件夹合集」是两套东西：这里不扫磁盘文件夹，直接引用下载库里的片子，
+# 合集成员 = 打了合集绑定标签的视频（可手动加 / 移出）。数据全落 data/tag_colls.json。
+TAG_COLLS_FILE = DATA_DIR / "tag_colls.json"
+
+
+def _tag_colls() -> list[dict[str, Any]]:
+    try:
+        raw = json.loads(TAG_COLLS_FILE.read_text("utf-8"))
+        if isinstance(raw, dict):
+            raw = raw.get("colls") or []
+        return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def _save_tag_colls(data: list[dict[str, Any]]) -> None:
+    try:
+        TAG_COLLS_FILE.write_text(json.dumps({"colls": data}, ensure_ascii=False, indent=2), "utf-8")
+    except Exception as exc:
+        _say(f"标签合集没写进去：{exc}")
+
+
+def _norm_tag_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for t in raw:
+        v = str(t or "").strip().lstrip("#").strip()
+        if not v or v in out:
+            continue
+        try:
+            v = resolve_tag(v) or v
+        except Exception:
+            pass
+        out.append(v)
+    return out[:60]
+
+
+def _dl_by_path(raw: str) -> dict[str, Any] | None:
+    key = str(raw or "")
+    if not key:
+        return None
+    low = key.replace("/", "\\").lower()
+    for d in _state["downloads"]:
+        p = str(d.get("path") or "")
+        if p == key or p.replace("/", "\\").lower() == low:
+            return d
+    return None
+
+
+def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
+    want = set(str(x) for x in (coll.get("tags") or []) if str(x).strip())
+    pinned = set(str(x) for x in (coll.get("pinned") or []) if str(x).strip())
+    excluded = set(str(x) for x in (coll.get("excluded") or []) if str(x).strip())
+    out: list[dict[str, Any]] = []
+    for d in _state["downloads"]:
+        path = str(d.get("path") or "")
+        if not path or path in excluded:
+            continue
+        tags = set(str(x) for x in (d.get("tags") or []) if str(x).strip())
+        if path in pinned or (want and tags & want):
+            out.append({"path": path, "title": d.get("title") or d.get("name") or Path(path).stem,
+                        "cover": d.get("cover") or "", "code": d.get("code") or "",
+                        "genre": d.get("genre") or "", "author": d.get("author") or "",
+                        "size": int(d.get("size") or 0), "status": d.get("status") or "done",
+                        "tags": sorted(tags), "manual": path in pinned})
+    out.sort(key=lambda x: x["title"])
+    return out
+
+
+@app.get("/api/download-tags")
+async def download_tags_get(path: str = Query(...)):
+    """读一条下载记录上的标签。"""
+    d = _dl_by_path(path)
+    if not d:
+        raise HTTPException(404, "下载库里没有这一条")
+    tags = [str(x) for x in (d.get("tags") or []) if str(x)]
+    return {"path": str(d.get("path") or ""), "tags": tags,
+            "labels": [tag_label(t) for t in tags]}
+
+
+@app.post("/api/download-tags")
+async def download_tags_set(body: dict[str, Any]):
+    """改一条下载记录上的标签；同时存进 downloads.json，重启后还在。"""
+    d = _dl_by_path(str(body.get("path") or ""))
+    if not d:
+        raise HTTPException(404, "下载库里没有这一条")
+    tags = _norm_tag_list(body.get("tags"))
+    d["tags"] = tags
+    save_state()
+    return {"ok": True, "path": str(d.get("path") or ""), "tags": tags,
+            "labels": [tag_label(t) for t in tags]}
+
+
+@app.get("/api/tag-colls")
+async def tag_colls_list():
+    """标签本地合集 + 每个合集当前的成员（从下载库现算，不另存一份）。"""
+    out = []
+    for c in _tag_colls():
+        items = _tag_coll_items(c)
+        out.append({"id": c.get("id") or "", "name": c.get("name") or "未命名合集",
+                    "tags": c.get("tags") or [], "at": c.get("at") or 0,
+                    "count": len(items), "items": items})
+    return {"colls": out}
+
+
+@app.post("/api/tag-colls")
+async def tag_colls_create(body: dict[str, Any]):
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "给合集起个名字")
+    tags = _norm_tag_list(body.get("tags"))
+    if not tags:
+        raise HTTPException(400, "至少选一个标签")
+    data = _tag_colls()
+    cid = uuid.uuid4().hex[:12]
+    data.insert(0, {"id": cid, "name": name[:60], "tags": tags,
+                    "pinned": [], "excluded": [], "at": time.time()})
+    _save_tag_colls(data)
+    return {"ok": True, "id": cid}
+
+
+@app.post("/api/tag-colls/edit")
+async def tag_colls_edit(body: dict[str, Any]):
+    """改名 / 改绑定标签。"""
+    cid = str(body.get("id") or "")
+    data = _tag_colls()
+    hit = next((c for c in data if str(c.get("id")) == cid), None)
+    if not hit:
+        raise HTTPException(404, "没有这个合集")
+    if "name" in body:
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "名字不能为空")
+        hit["name"] = name[:60]
+    if "tags" in body:
+        tags = _norm_tag_list(body.get("tags"))
+        if not tags:
+            raise HTTPException(400, "至少选一个标签")
+        hit["tags"] = tags
+    _save_tag_colls(data)
+    return {"ok": True, "id": cid}
+
+
+@app.post("/api/tag-colls/delete")
+async def tag_colls_delete(body: dict[str, Any]):
+    cid = str(body.get("id") or "")
+    data = _tag_colls()
+    left = [c for c in data if str(c.get("id")) != cid]
+    if len(left) == len(data):
+        raise HTTPException(404, "没有这个合集")
+    _save_tag_colls(left)
+    return {"ok": True, "id": cid}
+
+
+@app.post("/api/tag-colls/member")
+async def tag_colls_member(body: dict[str, Any]):
+    """把某条下载手动加进 / 移出合集；移出只影响这一个合集，不改视频标签。"""
+    cid = str(body.get("id") or "")
+    path = str(body.get("path") or "")
+    add = bool(body.get("add"))
+    data = _tag_colls()
+    hit = next((c for c in data if str(c.get("id")) == cid), None)
+    if not hit:
+        raise HTTPException(404, "没有这个合集")
+    if not _dl_by_path(path):
+        raise HTTPException(404, "下载库里没有这一条")
+    pinned = [str(x) for x in (hit.get("pinned") or []) if str(x)]
+    excluded = [str(x) for x in (hit.get("excluded") or []) if str(x)]
+    if add:
+        if path in excluded:
+            excluded.remove(path)
+        if path not in pinned:
+            pinned.insert(0, path)
+    else:
+        if path in pinned:
+            pinned.remove(path)
+        if path not in excluded:
+            excluded.insert(0, path)
+    hit["pinned"] = pinned
+    hit["excluded"] = excluded
+    _save_tag_colls(data)
+    return {"ok": True, "id": cid, "path": path, "add": add}
 
 
 LOCAL_COLL_GENRE = "本地文件夹"

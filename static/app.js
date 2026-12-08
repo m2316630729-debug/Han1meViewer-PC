@@ -2472,7 +2472,7 @@ function fileRowHtml(x, flat = false) {
     ${x.exists && !busy ? `<div class="dl-row-info" data-meta-for="${esc(x.path)}"><span class="dl-row-info-wait">读取参数…</span></div>` : '<div class="dl-row-info"><span class="dl-row-info-wait">未就绪</span></div>'}
     <div class="dl-row-acts">
       <button class="mini" data-act="play" ${x.exists ? '' : 'disabled'}>▶ 播放</button>
-      ${x.code ? `<button class="mini" data-act="site" title="打开这部影片的详情页">🌐 原界面</button>` : ''}
+      ${x.code ? `<button class="mini" data-act="site" title="打开这部影片的详情页">🌐 原界面</button><button class="mini dl-tagbtn" data-act="tags" title="给这个视频打标签（原网页标签 + 本地标签），点开一个方框编辑">🏷${(x.tags || []).length ? `<b>${(x.tags || []).length}</b>` : ''}</button>` : ''}
       <button class="mini" data-act="folder">📂 文件夹</button>
       <button class="mini" data-act="open" ${x.exists ? '' : 'disabled'}>打开</button>
       <button class="mini" data-act="copy">复制路径</button>
@@ -2543,7 +2543,7 @@ function dlCardHtml(x) {
       <div class="dl-meta">${esc(meta)}</div>
       <div class="dl-acts">
         <button class="mini" data-act="play" ${x.exists ? '' : 'disabled'}>▶ 播放</button>
-        ${x.code ? `<button class="mini" data-act="site" title="打开这部影片的详情页">🌐 原界面</button>` : ''}
+        ${x.code ? `<button class="mini" data-act="site" title="打开这部影片的详情页">🌐 原界面</button><button class="mini dl-tagbtn" data-act="tags" title="给这个视频打标签（原网页标签 + 本地标签），点开一个方框编辑">🏷${(x.tags || []).length ? `<b>${(x.tags || []).length}</b>` : ''}</button>` : ''}
         <button class="mini" data-act="folder">📂 文件夹</button>
         <button class="mini" data-act="open" ${x.exists ? '' : 'disabled'}>打开</button>
         <button class="mini" data-act="copy">复制路径</button>
@@ -3249,6 +3249,7 @@ function fileTileHtml(x, flat = false) {
   const sub = [x.exists ? sizeText(x.size || 0) : '未就绪', busy ? (x.pct ? `${x.pct.toFixed(0)}%` : '下载中') : '', flat ? `📁 ${gFolder(gkey(x))}` : ''].filter(Boolean).join(' · ');
   return `<div class="dl-tile dl-file${picked ? ' picked' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
     <div class="dl-tile-thumb">
+      ${busy ? '' : `<button class="dl-tile-tagbtn" data-act="tags" title="打标签">🏷</button>`}
       ${dlSelBox(x)}
       ${cover}
       ${busy ? '<i class="dl-tile-busy"></i>' : ''}
@@ -3505,6 +3506,201 @@ function commonTitle(list) {
   return p.length >= 4 && core.length >= 2 ? p : '';
 }
 
+// ── v335：下载视频标签弹框 + 标签本地合集（第三页面）─────────────────────
+let _dlTagPop = null;
+let _tagLibCache = null;
+function _tagLabel(v) {
+  const g = _tagLibCache || { groups: [] };
+  for (const grp of (g.groups || [])) {
+    const t = (grp.tags || []).find(x => x.value === v);
+    if (t) return t.label || v;
+  }
+  return v;
+}
+async function _loadTagLib() {
+  if (_tagLibCache) return _tagLibCache;
+  try { _tagLibCache = await api('/api/tags'); } catch (e) { _tagLibCache = { groups: [] }; }
+  return _tagLibCache;
+}
+function closeDlTagPop() { if (_dlTagPop) { _dlTagPop.remove(); _dlTagPop = null; } }
+async function openDlTagPop(x, btn) {
+  if (!x || !x.path) return;
+  closeDlTagPop();
+  const lib = await _loadTagLib();
+  const allTags = [];
+  (lib.groups || []).forEach(g => (g.tags || []).forEach(t => { if (!allTags.some(a => a.value === t.value)) allTags.push(t); }));
+  let sel = (x.tags || []).slice();
+  const pop = document.createElement('div');
+  pop.className = 'dl-tagpop';
+  pop.innerHTML = `<div class="dl-tagpop-hd"><b>🏷 给这个视频打标签</b><button class="dl-tagpop-x" title="关闭">✕</button></div>
+    <div class="dl-tagpop-sub">${esc(x.title || x.name || '')}</div>
+    <div class="dl-tagpop-cur"></div>
+    <input class="dl-tagpop-search" placeholder="搜标签名…" />
+    <div class="dl-tagpop-list"></div>
+    <div class="dl-tagpop-ft"><input class="dl-tagpop-new" placeholder="自定义标签名" /><button class="mini" data-act="newtag">＋</button><button class="mini on" data-act="save">保存</button></div>`;
+  document.body.appendChild(pop);
+  _dlTagPop = pop;
+  const r = btn.getBoundingClientRect();
+  const pw = 340, ph = 460;
+  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8)) + 'px';
+  pop.style.top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - ph - 8)) + 'px';
+  const curEl = pop.querySelector('.dl-tagpop-cur');
+  const listEl = pop.querySelector('.dl-tagpop-list');
+  const drawCur = () => {
+    curEl.innerHTML = sel.length
+      ? sel.map(t => `<span class="dl-tagchip on" data-t="${esc(t)}" title="点一下去掉">${esc(_tagLabel(t))} ✕</span>`).join('')
+      : '<span class="hint">还没打标签 · 下面点选</span>';
+    curEl.querySelectorAll('[data-t]').forEach(el => el.onclick = () => { sel = sel.filter(t => t !== el.dataset.t); drawCur(); drawList(); });
+  };
+  const drawList = () => {
+    const kw = (pop.querySelector('.dl-tagpop-search').value || '').trim().toLowerCase();
+    const shown = allTags.filter(t => !kw || (t.label || t.value).toLowerCase().includes(kw) || t.value.toLowerCase().includes(kw));
+    listEl.innerHTML = shown.length
+      ? shown.map(t => `<span class="dl-tagchip${sel.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')
+      : (kw ? '<span class="hint">没有匹配的标签，下面可以自己加一个</span>' : '<span class="hint">标签库为空，可直接在下面自定义</span>');
+    listEl.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
+      const v = el.dataset.v;
+      if (sel.includes(v)) sel = sel.filter(t => t !== v); else sel.push(v);
+      drawCur(); drawList();
+    });
+  };
+  pop.querySelector('.dl-tagpop-search').oninput = drawList;
+  pop.querySelector('.dl-tagpop-x').onclick = closeDlTagPop;
+  pop.querySelector('[data-act="newtag"]').onclick = () => {
+    const inp = pop.querySelector('.dl-tagpop-new');
+    const v = (inp.value || '').trim().replace(/^#/, '');
+    if (!v) return;
+    if (!sel.includes(v)) sel.push(v);
+    inp.value = ''; drawCur();
+  };
+  pop.querySelector('[data-act="save"]').onclick = async (ev) => {
+    const b = ev.currentTarget; b.disabled = true; b.textContent = '保存中…';
+    try {
+      const r = await api('/api/download-tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path, tags: sel }) });
+      x.tags = r.tags || sel;
+      toast('标签已保存'); closeDlTagPop(); renderDownloads();
+    } catch (e) { toast('保存失败：' + e.message, 5000); b.disabled = false; b.textContent = '保存'; }
+  };
+  drawCur(); drawList();
+}
+document.addEventListener('click', (ev) => {
+  if (_dlTagPop && !_dlTagPop.contains(ev.target) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn')) closeDlTagPop();
+}, true);
+
+async function renderTagCollPage(allItems) {
+  const myView = viewSeq;
+  let d;
+  try { d = await api('/api/tag-colls'); }
+  catch (e) { view.innerHTML = `<h1>🗂 标签合集</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return; }
+  if (myView !== viewSeq) return;
+  const lib = await _loadTagLib();
+  if (myView !== viewSeq) return;
+  const allTags = [];
+  (lib.groups || []).forEach(g => (g.tags || []).forEach(t => { if (!allTags.some(a => a.value === t.value)) allTags.push(t); }));
+  const colls = d.colls || [];
+  // 勾选里的视频标签做预填，方便「按已选视频的标签建合集」
+  const preset = new Set();
+  dlSel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => preset.add(t)); });
+  const pickHtml = (selected) => {
+    const groups = (lib.groups || []).map(g => {
+      const tags = (g.tags || []).filter(t => selected.includes(t.value) || true);
+      if (!tags.length) return '';
+      return `<div class="tc-group"><h4>${esc(g.title)}</h4><div class="tc-tags">${tags.map(t =>
+        `<span class="dl-tagchip${selected.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
+    }).filter(Boolean).join('');
+    return groups || '<div class="hint">标签库为空（可先给视频打自定义标签）</div>';
+  };
+  const collHtml = colls.map(c => {
+    const items = c.items || [];
+    return `<section class="tc-card" data-id="${esc(c.id)}">
+      <div class="tc-hd">
+        <b>${esc(c.name)}</b><span class="tc-cnt">${items.length} 个</span>
+        <span class="tc-sp"></span>
+        <button class="mini" data-act="tc-edit">✎ 改名/标签</button>
+        <button class="mini danger" data-act="tc-del">🗑 删合集</button>
+      </div>
+      <div class="tc-bind">${(c.tags || []).map(t => `<span class="tc-bindchip">${esc(_tagLabel(t))}</span>`).join('') || '<span class="hint">没有绑定标签</span>'}</div>
+      <div class="tc-items">${items.length ? items.map(it => `<div class="tc-item" data-path="${esc(it.path)}">
+          ${it.cover ? `<img loading="lazy" src="${esc(imgSrc(it.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}
+          <span title="${esc(it.title)}">${esc(it.title)}</span>${it.manual ? '<i class="tc-manual" title="手动加入">✋</i>' : ''}
+          <button class="tc-rm" title="从这个合集移出（不改视频标签）">✕</button>
+        </div>`).join('') : '<div class="hint">还没有视频命中这些标签</div>'}</div>
+    </section>`;
+  }).join('');
+  view.innerHTML = `<div class="dl-top"><h1>🗂 标签本地合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归类，合集不占下载页其它位置</small></h1></div>
+    <div class="dl-pages tc-pages">
+      <button class="dl-page" data-dlpage="done">✓ 已完成<small>${allItems.filter(x => x.status === 'done').length}</small></button>
+      <button class="dl-page" data-dlpage="busy">⏬ 下载中<small>${allItems.filter(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused')).length}</small></button>
+      <button class="dl-page on" data-dlpage="tagcoll">🗂 标签合集</button>
+    </div>
+    <div class="tc-create">
+      <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span></div>
+      <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
+      <div class="tc-pick" id="tcPick">${pickHtml([...preset])}</div>
+      <div class="tc-row"><button class="mini on" id="tcCreate">创建合集</button><span class="hint" id="tcPicked">${preset.size ? `已按勾选视频预选 ${preset.size} 个标签` : '点上面的标签选中，可多选'}</span></div>
+    </div>
+    <div class="tc-list">${collHtml || '<div class="empty">还没有标签合集。上面起个名字、选几个标签就能建一个。</div>'}</div>`;
+  const picked = new Set(preset);
+  const pickedEl = document.getElementById('tcPicked');
+  const pickRoot = document.getElementById('tcPick');
+  pickRoot.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
+    const v = el.dataset.v;
+    if (picked.has(v)) picked.delete(v); else picked.add(v);
+    el.classList.toggle('on', picked.has(v));
+    pickedEl.textContent = picked.size ? `已选 ${picked.size} 个标签` : '点上面的标签选中，可多选';
+  });
+  const refresh = () => renderTagCollPage(allItems);
+  view.querySelectorAll('.tc-pages .dl-page').forEach(b => b.onclick = () => {
+    const p = b.dataset.dlpage || 'done';
+    if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(); }
+  });
+  document.getElementById('tcCreate').onclick = async (ev) => {
+    const name = (document.getElementById('tcName').value || '').trim();
+    if (!name) { toast('先给合集起个名字'); return; }
+    if (!picked.size) { toast('至少选一个标签'); return; }
+    const b = ev.currentTarget; b.disabled = true; b.textContent = '创建中…';
+    try {
+      await api('/api/tag-colls', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, tags: [...picked] }) });
+      toast('合集已创建'); refresh();
+    } catch (e) { toast('创建失败：' + e.message, 5000); b.disabled = false; b.textContent = '创建合集'; }
+  };
+  view.querySelectorAll('.tc-card').forEach(card => {
+    const id = card.dataset.id;
+    const coll = colls.find(c => c.id === id);
+    card.querySelectorAll('[data-act="tc-edit"]').forEach(b => b.onclick = async () => {
+      const name = (card.querySelector('b').textContent || '').trim();
+      const cur = new Set(coll.tags || []);
+      // 用一个内联小面板改名字 + 重选标签
+      const box = card.querySelector('.tc-bind');
+      box.innerHTML = `<div class="tc-editbox"><input class="tc-ename" value="${esc(name)}" maxlength="60" />
+        <div class="tc-pick">${pickHtml([...cur])}</div>
+        <button class="mini on" data-act="tc-save">保存</button><button class="mini" data-act="tc-cancel">取消</button></div>`;
+      const sel2 = new Set(cur);
+      box.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
+        const v = el.dataset.v; if (sel2.has(v)) sel2.delete(v); else sel2.add(v); el.classList.toggle('on', sel2.has(v));
+      });
+      box.querySelector('[data-act="tc-cancel"]').onclick = refresh;
+      box.querySelector('[data-act="tc-save"]').onclick = async () => {
+        const nm = (box.querySelector('.tc-ename').value || '').trim();
+        if (!nm || !sel2.size) { toast('名字和标签都要有'); return; }
+        try { await api('/api/tag-colls/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name: nm, tags: [...sel2] }) }); toast('已保存'); refresh(); }
+        catch (e) { toast('保存失败：' + e.message, 5000); }
+      };
+    });
+    card.querySelectorAll('[data-act="tc-del"]').forEach(b => b.onclick = async () => {
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = '确认删？'; setTimeout(() => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = '🗑 删合集'; } }, 3200); return; }
+      try { await api('/api/tag-colls/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); toast('合集已删'); refresh(); }
+      catch (e) { toast('删除失败：' + e.message, 5000); }
+    });
+    card.querySelectorAll('.tc-rm').forEach(b => b.onclick = async (ev) => {
+      ev.stopPropagation();
+      const path = b.closest('.tc-item').dataset.path;
+      try { await api('/api/tag-colls/member', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, path, add: false }) }); refresh(); }
+      catch (e) { toast('移出失败：' + e.message, 5000); }
+    });
+  });
+}
+
 async function renderDownloads() {
   const mySeq = ++dlRenderSeq;
   const myView = viewSeq;   // 除了下载页自己的重画序号，还要认「整页已经切走了」
@@ -3522,6 +3718,7 @@ async function renderDownloads() {
   // 以后不会再出现「一边有、一边没有」的偏差。
   const scope = state.dlScope === 'link' ? 'link' : 'all';
   const allItems = d.items || [];
+  if (state.dlPage === 'tagcoll') { renderTagCollPage(allItems); return; }
   const linkItems = allItems.filter(x => (x.genre || '').trim() === '链接下载');
   // 登记过的本地文件夹合集：条目由后端现扫（20 秒缓存），跟链接下载并排显示，
   // 封面就是本地抽帧图，能改封面 / 改名 / 整组连播 —— 走的还是同一套构件
@@ -3664,7 +3861,8 @@ async function renderDownloads() {
   const pageBar = !inAuthor && !q
     ? `<div class="dl-pages">
       <button class="dl-page${state.dlPage === 'done' ? ' on' : ''}" data-dlpage="done">✓ 已完成<small>${doneN}</small></button>
-      <button class="dl-page${state.dlPage !== 'done' ? ' on' : ''}" data-dlpage="busy">⏬ 下载中<small>${active}</small></button>
+      <button class="dl-page${state.dlPage === 'busy' ? ' on' : ''}" data-dlpage="busy">⏬ 下载中<small>${active}</small></button>
+      <button class="dl-page${state.dlPage === 'tagcoll' ? ' on' : ''}" data-dlpage="tagcoll">🗂 标签合集</button>
       ${collapseAll}
     </div>`
     : '';
@@ -4583,6 +4781,11 @@ async function renderDownloads() {
       catch (e) { toast(e.message); }
     };
   });
+  view.querySelectorAll('.dl-tile [data-act="tags"]').forEach(btn => {
+    const own = btn.closest('[data-file]');
+    const x = own ? items.find(i => i.path === own.dataset.file) : null;
+    if (x) btn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(x, btn); };
+  });
   view.querySelectorAll('.dl-card').forEach(card => {
     const x = items.find(i => i.path === card.dataset.path);
     if (!x) return;
@@ -4591,6 +4794,7 @@ async function renderDownloads() {
       const act = btn.dataset.act;
       if (act === 'play') playLocal(x);
       else if (act === 'site') { if (x.code) openVideo(x.code); else toast('这条下载没有记录影片编号'); }
+      else if (act === 'tags') { openDlTagPop(x, btn); }
       else if (act === 'folder') { try { await api('/api/open-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path }) }); } catch (e) { toast(e.message); } }
       else if (act === 'open') { try { await api('/api/open-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path }) }); } catch (e) { toast(e.message); } }
       else if (act === 'copy') { copyText(x.path, '路径已复制'); }
@@ -4608,7 +4812,9 @@ async function renderDownloads() {
         catch (e) { toast('删除失败：' + e.message, 5000); btn.textContent = '删除'; }
       }
     });
-    card.querySelector('.dl-thumb').onclick = (ev) => {
+    const tileTagBtn = card.querySelector('.dl-tile-tagbtn');
+  if (tileTagBtn) tileTagBtn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(x, tileTagBtn); };
+  card.querySelector('.dl-thumb').onclick = (ev) => {
       if (ev.target.closest('[data-act]') || ev.target.closest('[data-sel]')) return;
       if (dlSelMode) {
         if (dlSel.has(x.path)) dlSel.delete(x.path); else dlSel.add(x.path);
@@ -5340,7 +5546,7 @@ async function openVideo(code, opts) {
       btn.disabled = true;
       btn.textContent = '加入中…';
       try {
-        const r = await api('/api/download', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:s.url, title:v.title, quality:s.quality, code:v.code, cover:v.cover, author:v.artist, genre:v.genre})});
+        const r = await api('/api/download', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:s.url, title:v.title, quality:s.quality, code:v.code, cover:v.cover, author:v.artist, genre:v.genre, tags:v.tags || []})});
         if (r && r.duplicate === false) {
           // 真入队了：先按真实状态写一遍，之后轮询接管到「✓ 已下载」
           btn.textContent = '⏬ 下载中…';
@@ -6388,7 +6594,7 @@ document.getElementById('downloadBtn').onclick = async () => {
   const v = state.current;
   if (!v) return;
   const s = v.sources[qualitySelect.value];
-  const r = await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:s.url,title:v.title,quality:s.quality,code:v.code,cover:v.cover,author:v.artist,genre:v.genre}) });
+  const r = await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:s.url,title:v.title,quality:s.quality,code:v.code,cover:v.cover,author:v.artist,genre:v.genre,tags:v.tags || []}) });
   document.getElementById('downloadBtn').textContent = r.duplicate ? '已在下载库，跳过 ✓' : '已加入下载 ✓';
   setTimeout(() => document.getElementById('downloadBtn').textContent = '下载当前清晰度', 2000);
 };
