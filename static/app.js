@@ -3790,23 +3790,29 @@ async function renderTagCollPage(allItems) {
     tcfPick.querySelectorAll('[data-ft]').forEach(el => el.classList.toggle('on', state.tcFilterTags.has(el.dataset.ft)));
     const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
     tcfCount.textContent = wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签';
+    tcfResults.classList.toggle('empty', !wanted.length);
     if (!wanted.length) {
-      tcfResults.innerHTML = `<div class="hint">点上面的标签，可多选；列出的视频会同时含有所有选中的标签。</div>`;
+      tcfResults.innerHTML = `<div class="tcf-empty-ico">🏷</div>
+        <div class="tcf-empty-tx">点右边的标签，可多选<br/>列出的视频会<b>同时含有</b>所有选中的标签</div>`;
       return;
     }
     const viewTiles = state.tcFilterView === 'tiles';
+    tcfResults.classList.toggle('empty', !hits.length);
+    if (!hits.length) {
+      tcfResults.innerHTML = `<div class="tcf-empty-ico">🔍</div>
+        <div class="tcf-empty-tx">没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看</div>`;
+      return;
+    }
     const switcher = `<div class="tcf-viewsw dl-viewsw">
       <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
       <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>
       <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放筛出的全部视频">▶ 播放全部（${hits.filter(x => x.exists).length}）</button></div>`;
-    const body = !hits.length
-      ? '<div class="hint">没有视频同时带这些标签</div>'
-      : viewTiles
-        ? `<div class="tcf-tiles">${hits.map(x => `<div class="tcf-tile" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
+    const body = viewTiles
+      ? `<div class="tcf-tiles">${hits.map(x => `<div class="tcf-tile" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
              <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
              <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
            </div>`).join('')}</div>`
-        : `<div class="tcf-list">${hits.map(tcfRowHtml).join('')}</div>`;
+      : `<div class="tcf-list">${hits.map(tcfRowHtml).join('')}</div>`;
     tcfResults.innerHTML = switcher + body;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();

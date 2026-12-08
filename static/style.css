@@ -4115,7 +4115,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-filter { padding: 14px; border: 1px solid rgba(128,128,128,.3); border-radius: 12px; margin-bottom: 16px; }
 .tcf-hd { display: flex; align-items: center; gap: 10px; }
 .tcf-hd b { font-size: 15px; }
-.tcf-body { display: grid; grid-template-columns: minmax(0,1.1fr) 10px minmax(0,1.9fr); gap: 0; align-items: start; }
+.tcf-body { display: grid; grid-template-columns: minmax(0,1.1fr) 10px minmax(0,1.9fr); gap: 0; align-items: stretch; }
 .tcf-filter.shut .tcf-body { display: none; }
 .tcf-splitter { cursor: col-resize; align-self: stretch; min-height: 120px; position: relative;
   background: rgba(128,128,128,.18); border-radius: 5px; margin: 8px 2px 0; transition: background .15s; }
@@ -4152,6 +4152,10 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tagcols.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
 .tc-picks.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
 .tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
+.tcf-tagcols.one-shut .tcf-col.col-shut .tcf-colhd,
+.tc-picks.one-shut .tcf-col.col-shut .tcf-colhd { height: auto; padding: 8px 0; }
+.tcf-tagcols.one-shut .tcf-col.col-shut,
+.tc-picks.one-shut .tcf-col.col-shut { height: auto; align-self: stretch; }
 .tcf-tagcols.both-shut .tcf-col.col-shut .tcf-colhd,
 .tc-picks.both-shut .tcf-col.col-shut .tcf-colhd { height: auto; padding: 8px 0; }
 .tcf-tagcols.both-shut .tcf-col.col-shut,
@@ -4165,6 +4169,14 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-filter.cols-both-shut .tcf-splitter { display: none; }
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
 .tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
+/* 没选标签 / 没有命中时：结果区撑成和右边标签栏一样高，虚线框 + 居中提示，不留一块空背景 */
+.tcf-results.empty { max-height: none; box-sizing: border-box; overflow: hidden !important;
+  border: 3px dashed rgba(150,150,150,.5); background: rgba(10,10,10,.28);
+  border-radius: 14px; padding: 22px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 14px; text-align: center; }
+.tcf-results.empty .tcf-empty-ico { font-size: 54px; opacity: .6; line-height: 1; }
+.tcf-results.empty .tcf-empty-tx { line-height: 2.1; font-size: 18px; opacity: .9; }
+.tcf-results.empty .tcf-empty-tx b { color: #6cf; font-weight: 600; }
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
 .tc-picks { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
 .tc-editbox .tc-picks { margin: 8px 0; }
