@@ -39,7 +39,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v351"
+APP_VER = "v353"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -5742,6 +5742,7 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                     "mode": mode, "referer": referer})
         if tags:
             rec["tags"] = list(dict.fromkeys(str(t) for t in tags if str(t).strip()))
+            rec.setdefault("tags_orig", list(rec["tags"]))
     else:
         _state["downloads"].insert(0, {"name": path.name, "path": str(path), "status": "queued",
                                        "kind": "hls" if as_hls else "mp4",
@@ -5750,7 +5751,8 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                                        "genre": _genre_label(genre), "src": url,
                                        "mode": mode, "referer": referer,
                                        "title": title or path.stem,
-                                       "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip()))})
+                                       "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
+                                       "tags_orig": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip()))})
     save_state()
     _dl_queue.put_nowait((url, path))
     _dl_start_worker()
@@ -8162,23 +8164,68 @@ def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+async def _tags_orig_of(d: dict[str, Any]) -> list[str]:
+    """这条下载最初带的标签。
+
+    新版在入队时就把快照写进 tags_orig；老记录没有快照，就回它的详情页现抓一次补存，
+    抓不到才退回当前标签（至少按钮不会把标签清空）。
+    """
+    cur = [str(x) for x in (d.get("tags") or []) if str(x).strip()]
+    orig = d.get("tags_orig")
+    if isinstance(orig, list) and orig:
+        return [str(x) for x in orig if str(x).strip()]
+    code = str(d.get("code") or "")
+    if code:
+        try:
+            html = await fetch("watch", params={"v": code}, rescue=False)
+            v = parse_video(html, code, urljoin(_state["base"], f"watch?v={code}"))
+            got = list(dict.fromkeys(str(t) for t in (v.tags or []) if str(t).strip()))
+            if got:
+                d["tags_orig"] = got
+                save_state()
+                return got
+        except Exception:
+            pass
+    return cur
+
+
 @app.get("/api/download-tags")
 async def download_tags_get(path: str = Query(...)):
-    """读一条下载记录上的标签。"""
+    """读一条下载记录上的标签；顺手带上「原来那份」快照，给一键改回用。"""
     d = _dl_by_path(path)
     if not d:
         raise HTTPException(404, "下载库里没有这一条")
     tags = [str(x) for x in (d.get("tags") or []) if str(x)]
+    orig = [str(x) for x in (d.get("tags_orig") or []) if str(x)]
+    if not orig and str(d.get("code") or ""):
+        # 老记录没快照：趁这次读取去详情页补一份，补到就存进 downloads.json
+        try:
+            orig = await _tags_orig_of(d)
+        except Exception:
+            orig = []
     return {"path": str(d.get("path") or ""), "tags": tags,
-            "labels": [tag_label(t) for t in tags]}
+            "labels": [tag_label(t) for t in tags],
+            "orig": orig, "origReady": bool(orig),
+            "origLabels": [tag_label(t) for t in orig],
+            "code": str(d.get("code") or "")}
 
 
 @app.post("/api/download-tags")
 async def download_tags_set(body: dict[str, Any]):
-    """改一条下载记录上的标签；同时存进 downloads.json，重启后还在。"""
+    """改一条下载记录上的标签；同时存进 downloads.json，重启后还在。
+
+    body 带 restore=true 时不看 tags，直接把标签改回最初那份快照。
+    """
     d = _dl_by_path(str(body.get("path") or ""))
     if not d:
         raise HTTPException(404, "下载库里没有这一条")
+    if body.get("restore"):
+        tags = await _tags_orig_of(d)
+        d["tags"] = list(tags)
+        save_state()
+        return {"ok": True, "restored": True, "path": str(d.get("path") or ""),
+                "tags": list(tags), "labels": [tag_label(t) for t in tags],
+                "orig": list(tags)}
     tags = _norm_tag_list(body.get("tags"))
     d["tags"] = tags
     save_state()
