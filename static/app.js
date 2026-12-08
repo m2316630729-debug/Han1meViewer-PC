@@ -3604,6 +3604,21 @@ async function renderTagCollPage(allItems) {
   if (myView !== viewSeq) return;
   const allTags = [];
   (lib.groups || []).forEach(g => (g.tags || []).forEach(t => { if (!allTags.some(a => a.value === t.value)) allTags.push(t); }));
+  // 官方标签库之外，下载视频自己带的标签（作品名/角色名，如「鸣潮」「拉米尔」）也让它能建合集
+  const officialValues = new Set();
+  const officialLabels = new Set();
+  (lib.groups || []).forEach(g => (g.tags || []).forEach(t => {
+    officialValues.add(String(t.value));
+    officialLabels.add(String(t.label || t.value));
+  }));
+  const extraCount = new Map();
+  allItems.forEach(i => (i.tags || []).forEach(t => {
+    const v = String(t);
+    if (!officialValues.has(v) && !officialLabels.has(v)) extraCount.set(v, (extraCount.get(v) || 0) + 1);
+  }));
+  const extraTags = [...extraCount.entries()]
+    .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+    .map(([value, n]) => ({ value, label: value, n }));
   const colls = d.colls || [];
   // 勾选里的视频标签做预填，方便「按已选视频的标签建合集」
   const preset = new Set();
@@ -3615,7 +3630,10 @@ async function renderTagCollPage(allItems) {
       return `<div class="tc-group"><h4>${esc(g.title)}</h4><div class="tc-tags">${tags.map(t =>
         `<span class="dl-tagchip${selected.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')}</div></div>`;
     }).filter(Boolean).join('');
-    return groups || '<div class="hint">标签库为空（可先给视频打自定义标签）</div>';
+    // 把下载视频自带、但官方库里没有的标签（作品名/角色名）单列一组，也能选来建合集
+    const extra = extraTags.length ? `<div class="tc-group tc-extra"><h4>📺 视频自带标签 <small style="font-weight:400;opacity:.7">（非官方，来自下载视频）</small></h4><div class="tc-tags">${extraTags.map(t =>
+      `<span class="dl-tagchip${selected.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}" title="${t.n} 个视频带这个标签">${esc(t.label)} <i class="tc-n">${t.n}</i></span>`).join('')}</div></div>` : '';
+    return (groups + extra) || '<div class="hint">标签库为空（可先给视频打自定义标签）</div>';
   };
   const collHtml = colls.map(c => {
     const items = c.items || [];
