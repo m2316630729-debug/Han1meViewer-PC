@@ -542,8 +542,8 @@ async function batchDownload() {
       body: JSON.stringify({ codes, items, quality })
     });
     setSelectMode(false);
-    state.dlPage = 'busy';            // 刚排进去，先看进度
-    showDownloads(undefined, undefined, true);
+    state.dlPage = 'busy';  // 只记状态，不跳走打断浏览
+
     const bad = d.failed || [];
     const dup = d.duplicates || [];
     if (dup.length) toast(`已加入 ${d.count} 个任务，${dup.length} 个重复已跳过（${dup[0].title || dup[0].code}）`, 5200);
@@ -5313,8 +5313,8 @@ async function openVideo(code, opts) {
         if (dup.length) msg += `，${dup.length} 个重复已跳过`;
         if (bad.length) msg += `，${bad.length} 个失败`;
         toast(msg, 5600);
-        state.dlPage = 'busy';          // 刚排进去，先看进度
-        showDownloads(undefined, undefined, true);
+        state.dlPage = 'busy';  // 只记状态，不跳走打断浏览
+
       } catch (e) {
         plDlAll.disabled = false;
         plDlAll.textContent = label;
@@ -5570,9 +5570,9 @@ async function openVideo(code, opts) {
     };
     document.getElementById('detailDl').onclick = e => {
       const b = e.currentTarget;
-      // 已下载 / 下载中：点它不是再下一次，是去下载页看那一条
+      // 已下载 / 下载中：不再跳到下载页打断浏览，只提示当前状态
       if (b.classList.contains('dl-done') || b.classList.contains('dl-busy')) {
-        goDlForCode(v.code);
+        toast(b.classList.contains('dl-busy') ? '这部正在下载，可在顶栏 📥 下载里看进度' : '这一档已经下好了，可在顶栏 📥 下载里找到');
         return;
       }
       dlNow(b);
