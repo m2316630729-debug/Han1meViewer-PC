@@ -4135,6 +4135,17 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   background: rgba(128,128,128,.12); color: inherit; border-radius: 6px; cursor: pointer; vertical-align: middle; }
 .tcf-colbtn:hover { border-color: #2a6cff; color: #2a6cff; }
 .tcf-col.col-shut .tc-pick { display: none; }
+/* 收纳 = 向右折叠成窄竖条：栏体收到 26px，只留竖排按钮，再点展开回去 */
+.tcf-col { transition: width .18s ease; }
+.tcf-col.col-shut { width: 26px; min-width: 26px; flex: 0 0 26px; overflow: hidden; }
+.tcf-col.col-shut .tcf-colhd { white-space: nowrap; overflow: hidden; writing-mode: vertical-rl;
+  display: inline-flex; align-items: center; gap: 4px; padding: 6px 0; margin: 0; border-bottom: 0;
+  height: calc(100% - 34px); }
+.tcf-col.col-shut .tcf-colhd small { display: none; }
+/* 一栏收起后，另一栏占满剩余宽度 */
+.tcf-tagcols.one-shut, .tc-picks.one-shut { grid-template-columns: minmax(0,1fr) 26px; }
+.tcf-tagcols.one-shut .tcf-col:not(.col-shut), .tc-picks.one-shut .tcf-col:not(.col-shut) { grid-column: 1; }
+.tcf-tagcols.one-shut .tcf-col.col-shut, .tc-picks.one-shut .tcf-col.col-shut { grid-column: 2; grid-row: 1; }
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
 .tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
