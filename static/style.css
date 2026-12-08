@@ -4196,7 +4196,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tagcols.both-shut .tcf-col.col-shut:last-child,
 .tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
 .tcf-tagcols .tcf-col:not(.col-shut) .tcf-pick { max-height: 240px; }
-.tc-picks .tcf-col:not(.col-shut) .tc-pick { max-height: 300px; }
+.tc-picks .tcf-col:not(.col-shut) .tc-pick { max-height: 240px; }
 /* 标签筛选页：左右两列等高，结果多了在栏内自己滚，不留半截空背景 */
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 0; padding-right: 0; }
 .tcf-results { min-height: 80px; max-height: none; overflow: auto; margin-top: 8px; padding-right: 6px; }
@@ -4234,3 +4234,25 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 @media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
 @media (max-width: 900px) { .tcf-body, .tc-picks { grid-template-columns: 1fr; } .tcf-body > .tcf-col .tc-pick { border-right: 0; padding-right: 0; } }
 
+
+/* 新建合集面板：预览在左、官方/非官方标签栏在右，和标签筛选页同一套三列布局 */
+.tc-create-body { display: grid; grid-template-columns: minmax(0, 1.1fr) 10px minmax(0, 1.9fr);
+  gap: 0; align-items: start; margin-top: 4px; }
+.tc-create-body .tcf-splitter { margin-top: 8px; }
+.tc-pickcol { min-width: 0; padding-left: 7px; }
+.tc-preview { min-width: 0; box-sizing: border-box; overflow: auto;
+  padding-right: 6px; margin-top: 0; display: flex; flex-direction: column; }
+.tc-preview .tcf-tiles { margin-top: 2px; flex: 1; align-content: start; }
+.tcf-empty-box { border: 3px dashed rgba(150,150,150,.5); background: rgba(10,10,10,.28);
+  flex: 1; min-height: 180px; box-sizing: border-box;
+  border-radius: 14px; padding: 22px;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px; text-align: center; }
+.tcf-empty-box .tcf-empty-ico, .tcf-results.empty .tcf-empty-ico {
+  font-size: 54px; opacity: .6; line-height: 1;
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
+.tcf-empty-box .tcf-empty-tx { line-height: 2.1; font-size: 18px; opacity: .9; }
+.tcf-empty-box .tcf-empty-tx b { color: #6cf; font-weight: 600; }
+@media (max-width: 1100px) { .tc-create-body { grid-template-columns: 1fr; }
+  .tc-create-body .tcf-splitter { display: none; } .tc-pickcol { padding-left: 0; }
+  .tc-preview { max-height: 420px; } }
