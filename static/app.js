@@ -1941,8 +1941,11 @@ async function openPlaylist(listId, keepView) {
 }
 
 function dlStatusText(x) {
-  if (x.status === 'queued') return `排队中 · 第 ${x.queue || 1} 位`;
-  if (x.status === 'paused') return '已暂停' + (x.pct ? ` · ${x.pct.toFixed(1)}%` : '');
+  if (x.status === 'queued') {
+    return (x.resumed ? '接着上次下' : '排队中') + ` · 第 ${x.queue || 1} 位`;
+  }
+  // 进程被强杀过、这次开机自动接着下：别写成「已暂停」，那是用户自己按的
+  if (x.status === 'paused') return (x.resumed ? '接着上次下' : '已暂停') + (x.pct ? ` · ${x.pct.toFixed(1)}%` : '');
   if (x.status === 'done') return '已完成';
   if (x.status === 'failed') return '失败' + (x.error ? `：${x.error}` : '');
   if (typeof x.status === 'string' && x.status.startsWith('downloading')) {

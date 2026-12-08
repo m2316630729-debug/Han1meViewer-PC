@@ -37,7 +37,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v332"
+APP_VER = "v333"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -262,6 +262,26 @@ def _drop_partials(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def _drop_junk_loose(path: Path) -> None:
+    """按成品路径清一遍「名字前缀对上、后缀是数字」的残留分片。
+
+    `_part_files` 只认 `名字.pN`，而分片实际叫 `名字.mp4.pN`（成品是 `名字.mp4`），
+    两边路径的前缀对得上；拼接改名后 worker 把 key 换成成品路径，
+    收尾那一句 `_drop_parts_only(path)` 的 path 已经是成品，能对上；
+    但 HLS 重封装后会再换一次 key，那一次就漏了。这里按成品名无条件再扫一遍。
+    """
+    pre = path.name + ".p"
+    try:
+        cand = [p for p in path.parent.iterdir() if p.name.startswith(pre) and p.is_file()]
+    except OSError:
+        return
+    for p in cand:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _junk_files(path: Path) -> list[Path]:
     """这条任务还在盘上留着的临时件：`.pN` 分片 + yt-dlp 的 `-FragN`。
 
@@ -317,6 +337,66 @@ for name, key, default in (("favorites.json", "favorites", set()), ("history.jso
         _state[key] = set(raw) if isinstance(default, set) else raw
     except Exception:
         pass
+
+
+# 下载进度平时只活在内存里：进程被强杀（任务管理器结束、断电、崩溃）就什么都不剩，
+# 重启后页面把它当「已完成」，可盘上只有一堆 .pN 分片，点播放是空的。
+# 所以把「正在下那几条」的进度写进 data/progress.json，启动时读回来改成「已中断」，
+# 分片一个都不删 —— 开机自动接着下，已下的部分不重来。
+_PROGRESS_FILE = DATA_DIR / "progress.json"
+_interrupted: list[str] = []
+_boot_done = [False]
+# 这次开机是接着上次下的那几条：页面上标一句「接着上次下」，让用户知道没从头再来
+_resumed: set[str] = set()
+_prog_at = [0.0]
+
+
+def _progress_save(force: bool = False) -> None:
+    """把还在下的那几条进度写到盘上（限流：默认 3 秒最多一次）。"""
+    now = time.time()
+    if not force and now - _prog_at[0] < 3.0:
+        return
+    _prog_at[0] = now
+    alive = {str(d.get("path") or "") for d in (_state.get("downloads") or [])}
+    out: dict[str, dict[str, Any]] = {}
+    for k, v in list(_progress.items()):
+        if k not in alive or not isinstance(v, dict):
+            continue
+        if v.get("status") not in ("queued", "downloading", "paused"):
+            continue
+        out[k] = {kk: v.get(kk) for kk in
+                  ("status", "written", "total", "started", "frag_done", "frag_total")
+                  if v.get(kk) is not None}
+    try:
+        _PROGRESS_FILE.write_text(json.dumps(out, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+
+
+try:
+    _saved_prog = json.loads(_PROGRESS_FILE.read_text("utf-8"))
+except Exception:
+    _saved_prog = {}
+if isinstance(_saved_prog, dict):
+    _known = {str(d.get("path") or "") for d in _state["downloads"]}
+    for _k, _v in _saved_prog.items():
+        if _k not in _known or not isinstance(_v, dict):
+            continue
+        _st = str(_v.get("status") or "")
+        if _st not in ("queued", "downloading", "paused"):
+            continue
+        _progress[_k] = {
+            "total": int(_v.get("total") or 0),
+            "written": int(_v.get("written") or 0),
+            "status": "paused",
+            "started": float(_v.get("started") or 0) or None,
+            "frag_done": int(_v.get("frag_done") or 0),
+            "frag_total": int(_v.get("frag_total") or 0),
+        }
+        # 用户自己按的暂停：重启后还是暂停，别擅自开始下。
+        # 只有当时还在排队 / 在下（= 被强杀）的才自动接着下。
+        if _st in ("queued", "downloading"):
+            _interrupted.append(_k)
 
 # 镜像站没有登录区：订阅 / 稍后观看 / 赞 / 清单这些写操作没有地方落，
 # 全部记在本机 data/local.json 里。lib 是看过的影片快照（标题、封面），
@@ -402,6 +482,10 @@ def save_state() -> None:
             loc["lib"] = dict(keep)
         (DATA_DIR / "local.json").write_text(
             json.dumps(loc, ensure_ascii=False), "utf-8")
+    except Exception:
+        pass
+    try:
+        _progress_save(force=True)
     except Exception:
         pass
 
@@ -6294,6 +6378,7 @@ async def _dl_worker_loop() -> None:
             # .pN 文件堆在目录里，看着像没下完，还白占几百 MB）。
             # 注意只能清分片，不能连成品一起删。
             _drop_parts_only(path)
+            _drop_junk_loose(path)
             if not is_hls:
                 # 直链也有给 TS 的（服务器回 video/mp2t，或者干脆叫 .mp4）。
                 # 字节数对、时长也读得出来，但 <video> 放不了 MPEG-TS ——
@@ -6610,6 +6695,9 @@ async def download_batch(body: dict[str, Any]):
 
 @app.get("/api/downloads")
 async def downloads():
+    if not _boot_done[0]:
+        _boot_done[0] = True
+        _boot_resume()
     keep = []
     waiting = 0  # 排队中的序号，让用户知道还要等几个
     seen = set()
@@ -6623,8 +6711,22 @@ async def downloads():
         exists = p.exists()
         prog = _progress.get(d["path"])
         if not exists and not prog:
-            continue  # 文件已被删除：不再显示僵尸记录
-        if not exists and prog and prog.get("status") == "done":
+            # 记录说在下、成品没有、内存里也没进度：多半是上次被强杀留下的。
+            # 盘上还有分片就当成「已中断」，别把记录连同分片一起丢掉。
+            if str(d.get("src") or "").startswith("http") and _junk_files(p):
+                prog = {"total": 0, "written": _parts_written(p),
+                        "status": "paused", "started": 0}
+                _progress[d["path"]] = prog
+                if d["path"] not in _interrupted:
+                    _interrupted.append(d["path"])
+            else:
+                continue  # 文件已被删除：不再显示僵尸记录
+        if not exists and prog and prog.get("status") == "done" and _junk_files(p):
+            # 分片还在 = 上次拼到一半被打断，接着下就能拼上；别标失败让用户重下
+            prog = {**prog, "status": "paused", "written": _parts_written(p)}
+            if d["path"] not in _interrupted:
+                _interrupted.append(d["path"])
+        elif not exists and prog and prog.get("status") == "done":
             # 记录说下完了、盘上就是没有成品：分片没拼上（见 _part_files 的
             # 方括号坑），或者被杀毒软件吃掉了。继续报 done 会让详情页那个
             # 按钮永远钉在「✓ 已下载」，用户点也点不动。改报失败让他能重下。
@@ -6662,11 +6764,19 @@ async def downloads():
         # 上一轮的 frag 不清掉，切回按字节算的时候会残留一个过期的「片段 x/y」。
         d.pop("frag", None)
         d["started"] = None
+        if d["path"] in _resumed:
+            if prog is not None and prog.get("status") == "done":
+                _resumed.discard(d["path"])
+            else:
+                d["resumed"] = True
         if prog is not None:
             if prog["status"] == "done":
                 d["status"] = "done"
                 d["queue"] = 0
+                _resumed.discard(d["path"])
+                d.pop("resumed", None)
             elif prog["status"] == "failed":
+                _resumed.discard(d["path"])
                 d["status"] = "failed"
                 d["error"] = prog.get("error", "")
                 d["queue"] = 0
@@ -6716,6 +6826,7 @@ async def downloads():
             d["pct"] = 100 if exists else 0
         keep.append(d)
     keep.reverse()  # 记录里最新的排前面
+    _progress_save()
     # 目录里有、记录里没有的文件（旧下载 / 手动放进来的）也列出来，别让页面空着
     folder = DATA_DIR / "downloads"
     if folder.is_dir():
@@ -6831,8 +6942,82 @@ def _dl_resume_one(raw: str) -> bool:
                 str(d.get("quality") or ""), str(d.get("code") or ""),
                 str(d.get("cover") or ""), str(d.get("author") or ""),
                 str(d.get("genre") or ""), mode=str(d.get("mode") or "curl"),
-                referer=str(d.get("referer") or ""), force=True)
+                 referer=str(d.get("referer") or ""), force=True)
     return True
+
+
+def _sweep_orphan_parts() -> int:
+    """把「没有任何任务认领」的分片扫掉。
+
+    分片名是 `成品名.pN`，但成品下完后会被整理目录改名（去掉 `[作者]` 前缀、
+    补 `_1080p`），改完就再也对不上 —— 实测拼好的片子旁边还留着 6 个 3.6 MB 的
+    `.p13`~`.p20`，每部几百 MB 白占。
+
+    判据不看名字配不配得上，只看「还有没有任务在用它」：在下的、暂停的、
+    已中断待续传的都算认领，其余一条不留。
+    """
+    root = DATA_DIR / "downloads"
+    if not root.is_dir():
+        return 0
+    active: list[str] = []
+    for k, v in _progress.items():
+        if isinstance(v, dict) and v.get("status") in ("queued", "downloading", "paused"):
+            active.append(k + ".")
+    # 成品还没落盘的记录也算认领：进程被强杀、进度文件丢了的那一条，
+    # 分片要留着给这一轮续传，不能当孤儿扫掉。成品已经在的就不再留。
+    for d in list(_state.get("downloads") or []):
+        k = str(d.get("path") or "")
+        if not k:
+            continue
+        try:
+            if Path(k).is_file():
+                continue
+        except OSError:
+            continue
+        active.append(k + ".")
+    n = 0
+    for f in root.rglob("*"):
+        if not f.is_file() or not _PART_RE.search(f.name):
+            continue
+        if any(str(f).lower().startswith(a.lower()) for a in active):
+            continue
+        try:
+            f.unlink()
+            n += 1
+        except OSError:
+            pass
+    if n:
+        _say(f"扫掉 {n} 个没人认领的分片")
+    return n
+
+
+def _boot_resume() -> None:
+    """上次被强杀时还在下的任务：这次开机自动接着下。
+
+    分片还留在盘上，`_curl_span` 发现某块已经有字节就从断点接着拉，
+    所以不会从头再来；走一遍 `_dl_resume_one` 而不是自己塞队列，
+    是为了复用它对 src / mode / referer 的取法。
+    """
+    keys = list(_interrupted)
+    _interrupted.clear()
+    _sweep_orphan_parts()
+    for k in keys:
+        p = Path(k)
+        try:
+            # 成品已经在盘上、大小也像个片子：上一次其实下完了，只是进度没落盘。
+            # 这时候再续传会把整部片重下一遍（实测 87 MB 白下），改成清残留收尾。
+            if p.is_file() and p.stat().st_size > 1024:
+                _drop_parts_only(p)
+                _progress[k] = {"total": p.stat().st_size,
+                                "written": p.stat().st_size, "status": "done"}
+                _say(f"上次已经下完，清掉残留分片：{p.name}")
+                continue
+            if _dl_resume_one(k):
+                _resumed.add(k)
+                _say(f"接着上次没下完的：{p.name}")
+        except Exception as exc:
+            _say(f"续传失败 {p.name}: {exc!r}")
+        time.sleep(0.05)
 
 
 def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None:
@@ -7375,7 +7560,7 @@ def _reorganize_downloads() -> dict:
     for rec in list(_state["downloads"]):
         p = Path(str(rec.get("path") or ""))
         prog = _progress.get(str(p)) or {}
-        if prog.get("status") in ("queued", "downloading") or not p.is_file():
+        if prog.get("status") in ("queued", "downloading", "paused") or not p.is_file():
             skipped += 1
             continue
         # 分段下载的临时件不是片子：老版本把 p0~p5 登记成记录了，改名会变成 "xx (2).mp4" 这种假视频
@@ -7626,7 +7811,9 @@ def downloads_cleanup():
     active: set[str] = set()
     for rec in _state["downloads"]:
         p = rec.get("path")
-        if p and (_progress.get(str(p)) or {}).get("status") in ("queued", "downloading"):
+        pg = _progress.get(str(p)) or {}
+        if p and (pg.get("status") in ("queued", "downloading", "paused")
+                  or str(p) in _interrupted):
             active.add(str(Path(p)))
             active.add(str(Path(p)) + ".")
     n = 0
