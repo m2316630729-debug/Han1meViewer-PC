@@ -4033,16 +4033,12 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on { color:#1f7a68; border-colo
 html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; }
 /* v335: 下载视频标签 + 标签合集 */
 /* ── v335：下载视频标签弹框 + 标签本地合集（第三页面）──────────────────── */
-.dl-tagbtn {
-  position: absolute; top: 6px; left: 6px; z-index: 5;
-  padding: 2px 6px; font-size: 12px; line-height: 1.4;
-  background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25);
-  border-radius: 10px; color: #fff;
-}
+/* 列表 / 卡片视图：标签按钮跟其他 mini 操作键排在一起，不绝对定位飘走 */
+.dl-tagbtn { white-space: nowrap; }
 .dl-tagbtn b { font-size: 10px; color: #ffd479; margin-left: 2px; }
-.dl-tagbtn:hover { background: rgba(0,0,0,.8); }
+/* 方块视图：标签按钮贴在预览图右上角（左上给选择框和画质角标，右下给封面键） */
 .dl-tile-tagbtn {
-  position: absolute; top: 5px; left: 5px; z-index: 5;
+  position: absolute; top: 5px; right: 5px; z-index: 5;
   width: 24px; height: 24px; font-size: 13px; line-height: 22px; text-align: center;
   background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25);
   border-radius: 50%; color: #fff; cursor: pointer;
