@@ -1192,7 +1192,12 @@ html[data-theme="light"] .sq-btn:hover { background:#0000001a; }
 .solo-queue .side-head small { margin-left: auto; font-size:calc(11.5px * var(--ui-fs, 1)); color: var(--muted); }
 .solo-queue .pl-list { max-height: min(52vh, 520px); }
 .solo-queue .pl-item[data-lp] { cursor: pointer; }
-.watch.watch-solo .solo-side { position:static; max-height:none; overflow:visible; padding-right:0; }
+/* 侧栏跟播放器等高（高度由 soloSyncSideHeight 按 stage 实时写入），内容多了自己内部滚，
+   免得侧栏比播放器长、把 grid 第一行撑高，下方播放清单被顶下去空一截 */
+.watch.watch-solo .solo-side { position:static; max-height:none; overflow-y:auto; overflow-x:hidden; padding-right:6px; align-self:start; }
+.watch.watch-solo .solo-side::-webkit-scrollbar { width:8px; }
+.watch.watch-solo .solo-side::-webkit-scrollbar-thumb { background:#ffffff2e; border-radius:4px; }
+html[data-theme="light"] .watch.watch-solo .solo-side::-webkit-scrollbar-thumb { background:#0000002e; }
 
 .watch.watch-solo .solo-side .watch-title { margin-top:0; font-size:calc(17px * var(--ui-fs, 1)); line-height:calc(26px * var(--ui-fs, 1)); }
 

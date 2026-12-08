@@ -2094,6 +2094,32 @@ function soloQueueHtml(list, curPath, mode, view) {
   </section>`;
 }
 
+// 本地播放页：右栏高度钉成播放器高度，内容超了自己内部滚。
+// 这样 grid 第一行永远等于播放器高度，下面的播放清单紧贴着排，不会被侧栏顶出空档。
+let soloSideSync = null, soloSideRO = null;
+if (!window.__soloSideResize) {
+  window.__soloSideResize = 1;
+  window.addEventListener('resize', () => { if (soloSideSync) soloSideSync(); });
+}
+function soloBindSideHeight(stage, side) {
+  if (soloSideRO) { try { soloSideRO.disconnect(); } catch (e) {} soloSideRO = null; }
+  soloSideSync = null;
+  if (!stage || !side) return;
+  const sync = () => {
+    if (!stage.isConnected || !side.isConnected) return;
+    const z = ZOOM || 1;
+    const h = Math.round(stage.getBoundingClientRect().height / z);
+    if (h > 0) side.style.height = h + 'px';
+  };
+  soloSideSync = sync;
+  sync();
+  // 拖柄改播放器高宽 / 窗口缩放都改 stage 尺寸；ResizeObserver 一响就跟着重钉
+  if (window.ResizeObserver) {
+    soloSideRO = new ResizeObserver(sync);
+    soloSideRO.observe(stage);
+  }
+}
+
 function playLocal(x, opts) {
   opts = opts || {};
   if (!x.exists) { toast('文件不在磁盘上了'); return; }
@@ -2134,6 +2160,9 @@ function playLocal(x, opts) {
     </div>
     ${q ? '<div id="soloQhost"></div>' : ''}
   </div>`;
+  // 侧栏高度跟播放器绑定（拖柄 / 窗口缩放都会实时同步）
+  soloBindSideHeight(document.getElementById('soloWrap').querySelector('.stage'),
+                     document.getElementById('soloWrap').querySelector('.solo-side'));
   const st = bindStage({ title: x.title || x.name, sources: srcs }, q ? {
     onPrev: () => {
       const at = q.findIndex(it => it && it.path === x.path);
