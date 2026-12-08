@@ -4130,7 +4130,8 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-splitter::after { content: '⋮'; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
   color: var(--muted,#999); font-size: 13px; }
 .tcf-splitter:hover::after, .tcf-splitter.drag::after { color: #fff; }
-.tcf-tagcols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-width: 0; padding-left: 7px; }
+.tcf-tagcols { display: grid; min-width: 0; padding-left: 7px; }
+.tc-picks { display: grid; }
 .tcf-col { min-width: 0; }
 .tcf-colhd { font-size: 12px; font-weight: 600; color: var(--muted, #999); margin: 8px 0 4px;
   padding-bottom: 4px; border-bottom: 1px solid rgba(128,128,128,.15); }
@@ -4140,55 +4141,37 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   background: rgba(128,128,128,.12); color: inherit; border-radius: 6px; cursor: pointer; vertical-align: middle; }
 .tcf-colbtn:hover { border-color: #2a6cff; color: #2a6cff; }
 .tcf-col.col-shut .tc-pick { display: none; }
-/* 收纳 = 向右折叠成窄竖条：栏体收到 26px，只留竖排按钮，再点展开回去 */
-.tcf-col { transition: width .18s ease; }
-.tcf-col.col-shut { width: 26px; min-width: 26px; flex: 0 0 26px; overflow: hidden; }
-.tcf-col.col-shut .tcf-colhd { white-space: nowrap; overflow: hidden; writing-mode: vertical-rl;
-  display: inline-flex; align-items: center; gap: 4px; padding: 6px 0; margin: 0; border-bottom: 0;
-  height: calc(100% - 34px); }
-.tcf-col.col-shut .tcf-colhd small { display: none; }
-/* 一栏收起后，另一栏占满剩余宽度（标签筛选那两栏是向右折成竖条） */
-.tcf-tagcols.one-shut { grid-template-columns: minmax(0,1fr) 26px; }
-.tcf-tagcols.one-shut .tcf-col:not(.col-shut) { grid-column: 1; }
-.tcf-tagcols.one-shut .tcf-col.col-shut { grid-column: 2; grid-row: 1; }
-/* 两栏全收起：两条 26px 竖条上下叠 */
-.tcf-tagcols.both-shut { grid-template-columns: 26px; grid-template-rows: auto auto; gap: 6px; align-content: start; align-items: start; }
-.tcf-tagcols.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
-.tcf-tagcols.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
-.tcf-tagcols.one-shut .tcf-col.col-shut .tcf-colhd { height: auto; padding: 8px 0; }
-.tcf-tagcols.one-shut .tcf-col.col-shut { height: auto; align-self: stretch; }
-.tcf-tagcols.both-shut .tcf-col.col-shut .tcf-colhd { height: auto; padding: 8px 0; }
-.tcf-tagcols.both-shut .tcf-col.col-shut { height: auto; align-self: start; }
-/* 竖条里的按钮压成小圆钮：缩 padding、字号，保证 26px 内完整显示 */
-.tcf-col.col-shut .tcf-colbtn { padding: 2px 3px; font-size: 10px; margin-left: 0; width: 20px; text-align: center;
-  overflow: hidden; text-overflow: clip; white-space: nowrap; }
-.tcf-col.col-shut .tcf-colhd { justify-content: center; }
-/* 两栏全收起时：标签区压成 64px 竖条，视频结果栏占过剩下的空间 */
-.tcf-filter.cols-both-shut .tcf-body { grid-template-columns: minmax(0, 1fr) 10px 64px !important; }
-.tcf-filter.cols-both-shut .tcf-splitter { display: none; }
-/* 新建合集 / 编辑面板里的两栏是「往上收」：收起后留一条横条，标题横排、按钮在右端 */
-.tc-picks .tcf-col.col-shut { width: auto; min-width: 0; flex: none; height: auto; align-self: start; }
-.tc-picks .tcf-col.col-shut .tcf-colhd { writing-mode: horizontal-tb; display: flex; align-items: center; gap: 6px;
+/* 收纳 = 往上收成一条横条：标题横排、按钮在右端，再点一下铺开（筛选区与新建合集面板同一套） */
+.tcf-tagcols, .tc-picks { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.tcf-tagcols > .tcf-col, .tc-picks > .tcf-col { grid-column: 1; }
+.tcf-tagcols > .tcf-col:first-child, .tc-picks > .tcf-col:first-child { grid-row: 1; }
+.tcf-tagcols > .tcf-col:last-child, .tc-picks > .tcf-col:last-child { grid-row: 2; }
+.tcf-tagcols .tcf-col.col-shut, .tc-picks .tcf-col.col-shut {
+  width: auto; min-width: 0; flex: none; height: auto; align-self: start; }
+.tcf-tagcols .tcf-col.col-shut .tcf-colhd, .tc-picks .tcf-col.col-shut .tcf-colhd {
+  writing-mode: horizontal-tb; display: flex; align-items: center; gap: 6px;
   height: auto; min-height: 30px; padding: 5px 9px; margin: 0; border: 1px solid rgba(128,128,128,.28);
   border-radius: 8px; background: rgba(128,128,128,.08); justify-content: flex-start; }
-.tc-picks .tcf-col.col-shut .tcf-colhd small { display: inline; }
-.tc-picks .tcf-col.col-shut .tcf-colbtn { width: auto; padding: 2px 8px; margin-left: auto; overflow: visible;
+.tcf-tagcols .tcf-col.col-shut .tcf-colhd small, .tc-picks .tcf-col.col-shut .tcf-colhd small { display: inline; }
+.tcf-tagcols .tcf-col.col-shut .tcf-colbtn, .tc-picks .tcf-col.col-shut .tcf-colbtn {
+  width: auto; padding: 2px 8px; margin-left: auto; overflow: visible;
   font-size: calc(11px * var(--ui-fs, 1)); text-align: center; }
-/* 一栏收起：收起的那栏缩成一条横条，另一栏照旧铺满整行，顺序不变 */
-.tc-picks.one-shut { align-content: start; }
-.tc-picks.one-shut .tcf-col.col-shut { align-self: start; }
-/* 两栏都收起：两条横条上下叠，各占整行 */
-.tc-picks.both-shut { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 6px; }
+/* 一栏收起：收起的那栏缩成一条横条，另一栏照旧铺满整行，顺序不变；两栏紧挨着不留缝 */
+.tcf-tagcols.one-shut, .tc-picks.one-shut { align-content: start; gap: 2px; }
+.tcf-tagcols.one-shut .tcf-col.col-shut, .tc-picks.one-shut .tcf-col.col-shut { align-self: start; }
+/* 两栏都收起：两条横条上下叠、贴在一起，各占整行 */
+.tcf-tagcols.both-shut, .tc-picks.both-shut {
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto;
+  gap: 2px; align-content: start; }
+.tcf-tagcols.both-shut .tcf-col.col-shut:first-child,
 .tc-picks.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
+.tcf-tagcols.both-shut .tcf-col.col-shut:last-child,
 .tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
-/* 新建合集面板：官方 / 非官方两栏始终上下排列 */
-.tc-picks { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.tc-picks > .tcf-col { grid-column: 1; }
-.tc-picks > .tcf-col:first-child { grid-row: 1; }
-.tc-picks > .tcf-col:last-child { grid-row: 2; }
+.tcf-tagcols .tcf-col:not(.col-shut) .tcf-pick { max-height: 240px; }
 .tc-picks .tcf-col:not(.col-shut) .tc-pick { max-height: 300px; }
-.tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
-.tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
+/* 标签筛选页：左右两列等高，结果多了在栏内自己滚，不留半截空背景 */
+.tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 0; padding-right: 0; }
+.tcf-results { min-height: 80px; max-height: none; overflow: auto; margin-top: 8px; padding-right: 6px; }
 /* 没选标签 / 没有命中时：结果区撑成和右边标签栏一样高，虚线框 + 居中提示，不留一块空背景 */
 .tcf-results.empty { max-height: none; box-sizing: border-box; overflow: hidden !important;
   border: 3px dashed rgba(150,150,150,.5); background: rgba(10,10,10,.28);
@@ -4220,6 +4203,6 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-tags { display: flex; flex-wrap: wrap; gap: 3px; max-width: 55%; max-height: 32px; overflow: hidden; }
 .tcf-tag { padding: 1px 6px; border-radius: 8px; background: rgba(128,128,128,.15); font-size: 10px; white-space: nowrap; }
 .tcf-tag.hit { background: #2a6cff; color: #fff; }
-@media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr 1fr; } .tcf-results { grid-column: 1 / -1; grid-row: 1; } }
+@media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
 @media (max-width: 900px) { .tcf-body, .tc-picks { grid-template-columns: 1fr; } .tcf-body > .tcf-col .tc-pick { border-right: 0; padding-right: 0; } }
 

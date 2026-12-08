@@ -3760,8 +3760,8 @@ async function renderTagCollPage(allItems) {
         <div class="tcf-results" id="tcfResults"></div>
         <div class="tcf-splitter" id="tcfSplitter" title="拖动调节左右栏宽"></div>
         <div class="tcf-tagcols">
-          <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="收纳 / 展开这一栏">${state.tcfColShutOf ? '◀ 展开' : '▶ 收起'}</button></div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
-          <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="收纳 / 展开这一栏">${state.tcfColShutEx ? '◀ 展开' : '▶ 收起'}</button></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
         </div>
       </div>
     </div>
@@ -3857,17 +3857,13 @@ async function renderTagCollPage(allItems) {
       try { localStorage.setItem(ex ? 'tcfColEx' : 'tcfColOf', shut ? '1' : '0'); } catch (e) {}
       const col = b.closest('.tcf-col');
       col.classList.toggle('col-shut', shut);
-      // 新建合集 / 改标签面板里是「往上收」的横条，用上下箭头；标签筛选那两栏是横向折竖条，用左右箭头
-      const upDown = !!b.closest('.tc-picks');
-      b.textContent = upDown ? (shut ? '▼ 展开' : '▲ 收起') : (shut ? '◀ 展开' : '▶ 收起');
+      // 两套标签栏现在都是「往上收」的横条，统一用上下箭头
+      b.textContent = shut ? '▼ 展开' : '▲ 收起';
       // 非官方栏收起后官方栏要占满剩余宽度：用容器 class 让 CSS 重分配列宽
       const colsBox = col.closest('.tcf-tagcols, .tc-picks');
       const shutCount = colsBox.querySelectorAll('.tcf-col.col-shut').length;
       colsBox.classList.toggle('one-shut', shutCount === 1);
       colsBox.classList.toggle('both-shut', shutCount >= 2);
-      // 两栏全收起：整个标签区压成窄条，视频结果栏占过剩下的空间
-      const tcfFilter = document.getElementById('tcfFilter');
-      if (tcfFilter) tcfFilter.classList.toggle('cols-both-shut', shutCount >= 2 && colsBox.classList.contains('tcf-tagcols'));
     };
   });
   document.getElementById('tcfToggle').onclick = (ev) => {
