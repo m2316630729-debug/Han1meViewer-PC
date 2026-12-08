@@ -3726,26 +3726,107 @@ async function renderTagCollPage(allItems) {
     <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="of" type="search" placeholder="🔎 搜官方标签" /><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
     <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="ex" type="search" placeholder="🔎 搜非官方标签" /><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
   </div>`;
-  const collHtml = colls.map(c => {
+  // ── 合集样式对齐「📥 下载 → 已下载合集」：方块视图一个合集一块、列表视图一行一个可折叠 ──
+  // 列表 / 方块各记各的（tcCollView），每个合集里「点开以后视频怎么排」也各记一份（tcCollInner）
+  if (!state.tcCollView) { try { state.tcCollView = localStorage.getItem('tcCollView') === 'list' ? 'list' : 'tiles'; } catch (e) { state.tcCollView = 'tiles'; } }
+  if (!state.tcCollShut) { try { state.tcCollShut = new Set(JSON.parse(localStorage.getItem('tcCollShut') || '[]')); } catch (e) { state.tcCollShut = new Set(); } }
+  if (!state.tcCollInner) { try { state.tcCollInner = JSON.parse(localStorage.getItem('tcCollInner') || '{}') || {}; } catch (e) { state.tcCollInner = {}; } }
+  if (state.tcCollOpen === undefined) state.tcCollOpen = '';
+  const innerViewOf = (id) => (state.tcCollInner[id] === 'list' ? 'list' : 'tiles');
+  const tcPlayable = (c) => (c.items || []).filter(it => it.exists && it.path);
+  const tcBytes = (c) => (c.items || []).reduce((s, it) => s + (it.size || 0), 0);
+  // 视频卡片直接复用下载页那两张（.dl-card / .dl-card.dl-row），操作条最前面补一颗「✕ 移出」
+  const withRm = (it) => dlCardHtml(it).replace('<div class="dl-acts">',
+    '<div class="dl-acts"><button class="mini danger" data-act="tcrm" title="从这个合集移出（视频文件一个字节都不动）">✕ 移出</button>');
+  const withRmRow = (it) => fileRowHtml(it).replace('<div class="dl-row-acts">',
+    '<div class="dl-row-acts"><button class="mini danger" data-act="tcrm" title="从这个合集移出（视频文件一个字节都不动）">✕ 移出</button>');
+  const tcItemOf = (c) => {
     const items = c.items || [];
-    const playable = items.filter(it => it.exists);
-    return `<section class="tc-card" data-id="${esc(c.id)}">
-      <div class="tc-hd">
-        <b>${esc(c.name)}</b><span class="tc-cnt">${items.length} 个</span>
-        <span class="tc-sp"></span>
-        <button class="mini on" data-act="tc-play" title="从这个合集的第一个视频开始连播">▶ 播放（${playable.length}）</button>
-        <button class="mini" data-act="tc-edit">✎ 改名/标签</button>
-        <button class="mini danger" data-act="tc-del">🗑 删合集</button>
+    if (!items.length) return '<div class="hint">还没有视频命中这些标签</div>';
+    return innerViewOf(c.id) === 'list'
+      ? `<div class="dl-rows">${items.map(withRmRow).join('')}</div>`
+      : `<div class="dl-grid">${items.map(withRm).join('')}</div>`;
+  };
+  // 方块：一个合集一块，点整块进详情；底下一排跟下载页的 .dl-tile-vsw 一样
+  const collTile = (c) => {
+    const items = c.items || [];
+    const playable = tcPlayable(c);
+    const cover = (items.find(it => it.cover) || {}).cover || '';
+    return `<div class="dl-tile tc-tile" data-coll-open="${esc(c.id)}" title="点开看这个合集里的视频">
+      <div class="dl-tile-thumb">
+        ${cover ? `<img loading="lazy" src="${esc(imgSrc(cover))}" onerror="this.style.display='none'" />` : '<span class="dl-tile-ph">🗂</span>'}
+        <i class="dl-tile-kind">${items.length} 个</i>
+        ${playable.length ? '' : '<i class="tc-tile-warn" title="这个合集里还没有能播的视频">空</i>'}
       </div>
-      <div class="tc-bind">${(c.tags || []).map(t => `<span class="tc-bindchip">${esc(_tagLabel(t))}</span>`).join('') || '<span class="hint">没有绑定标签</span>'}</div>
-      <div class="tc-items">${items.length ? items.map(it => `<div class="tc-item" data-path="${esc(it.path)}">
-          ${it.cover ? `<img loading="lazy" src="${esc(imgSrc(it.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}
-          <span title="${esc(it.title)}">${esc(it.title)}</span>${it.manual ? '<i class="tc-manual" title="手动加入">✋</i>' : ''}
-          <button class="tc-rm" title="从这个合集移出（不改视频标签）">✕</button>
-        </div>`).join('') : '<div class="hint">还没有视频命中这些标签</div>'}</div>
+      <div class="dl-tile-name">${esc(c.name)}</div>
+      <div class="dl-tile-sub">${items.length} 个 · ${sizeText(tcBytes(c))}</div>
+      <div class="dl-tile-vsw">
+        <button class="dl-tile-folder" data-coll-play="${esc(c.id)}" title="从这个合集的第一个视频开始连播">▶ 播放</button>
+        <button data-coll-iview="tiles" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'tiles' ? 'on' : ''}" title="点进去一张小方块一个">▦ 方块</button>
+        <button data-coll-iview="list" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'list' ? 'on' : ''}" title="点进去一行一个">≡ 列表</button>
+      </div>
+      <button class="dl-pen" data-coll-edit="${esc(c.id)}" title="给这个合集改名 / 重选标签">✎</button>
+    </div>`;
+  };
+  // 列表：一行一个合集，抬头能折叠、能展开直接在里面看视频（跟下载页的 .dl-group 同一套）
+  const collGroup = (c) => {
+    const items = c.items || [];
+    const shut = state.tcCollShut.has(c.id);
+    return `<section class="dl-group tc-group-card${shut ? ' shut' : ''}" data-coll-id="${esc(c.id)}">
+      <div class="dl-ghead" data-coll-shut="${esc(c.id)}" title="${shut ? '展开' : '收起'}这个合集">
+        <i class="dl-caret">▾</i>
+        <span class="dl-who">🗂 ${esc(c.name)}</span>
+        <small>${items.length} 个 · ${sizeText(tcBytes(c))}</small>
+        <button class="mini" data-coll-open="${esc(c.id)}" title="点开看这个合集（一整屏都是它）">↗ 打开</button>
+        <button class="mini dl-playall" data-coll-play="${esc(c.id)}" title="按当前的排序，从这个合集的第一条开始连着播">▶ 播放全部</button>
+        <button class="mini" data-coll-edit="${esc(c.id)}" title="给这个合集改名 / 重选标签">✎ 改名/标签</button>
+        <button class="mini danger" data-coll-del="${esc(c.id)}" title="删掉这个合集（视频文件不动）">🗑 删合集</button>
+        <div class="dl-viewsw dl-viewsw-mini">
+          <button data-coll-iview="tiles" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'tiles' ? 'on' : ''}" title="这个合集的视频按封面卡片排">▦ 方块</button>
+          <button data-coll-iview="list" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'list' ? 'on' : ''}" title="这个合集的视频一行一个">≡ 列表</button>
+        </div>
+      </div>
+      <div class="tc-group-body${shut ? ' hidden' : ''}">${tcItemOf(c)}</div>
     </section>`;
-  }).join('');
-  view.innerHTML = `<div class="dl-top"><h1>🗂 标签本地合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归类，合集不占下载页其它位置</small></h1></div>
+  };
+  // 详情：点开某个合集以后，一整屏都是它的视频（仍是同一套卡片 / 行）
+  const collDetail = (c) => {
+    const items = c.items || [];
+    const playable = tcPlayable(c);
+    return `<div class="tc-detail" data-coll-id="${esc(c.id)}">
+      <div class="tc-detail-hd">
+        <button class="mini" data-coll-back title="回到全部合集">← 全部合集</button>
+        <b class="dl-who-big">🗂 ${esc(c.name)}</b>
+        <small class="hint">${items.length} 个 · ${sizeText(tcBytes(c))} · 能播 ${playable.length}</small>
+        <span class="tc-sp"></span>
+        <button class="mini dl-playall" data-coll-play="${esc(c.id)}" title="按当前的排序，把这个合集从头连着播">▶ 播放全部</button>
+        <button class="mini" data-coll-edit="${esc(c.id)}" title="给这个合集改名 / 重选标签">✎ 改名/标签</button>
+        <button class="mini danger" data-coll-del="${esc(c.id)}" title="删掉这个合集（视频文件不动）">🗑 删合集</button>
+        <div class="dl-viewsw dl-viewsw-mini">
+          <button data-coll-iview="tiles" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'tiles' ? 'on' : ''}" title="这个合集的视频按封面卡片排">▦ 方块</button>
+          <button data-coll-iview="list" data-coll-id="${esc(c.id)}" class="${innerViewOf(c.id) === 'list' ? 'on' : ''}" title="这个合集的视频一行一个">≡ 列表</button>
+        </div>
+      </div>
+      <div class="tc-bind">${(c.tags || []).map(t => `<span class="tc-bindchip">${esc(_tagLabel(t))}</span>`).join('') || '<span class="hint">没有绑定标签（成员全靠手勾）</span>'}</div>
+      ${items.length ? tcItemOf(c) : '<div class="empty">这个合集里还没有视频。</div>'}
+    </div>`;
+  };
+  const openColl = state.tcCollOpen ? colls.find(c => c.id === state.tcCollOpen) : null;
+  if (state.tcCollOpen && !openColl) state.tcCollOpen = '';
+  const collHtml = !colls.length
+    ? '<div class="empty">还没有标签合集。下面起个名字、选几个标签就能建一个。</div>'
+    : openColl
+      ? collDetail(openColl)
+      : (state.tcCollView === 'list'
+        ? `<div class="tc-groups">${colls.map(collGroup).join('')}</div>`
+        : `<div class="dl-tiles tc-tiles">${colls.map(collTile).join('')}</div>`);
+  const collViewSw = openColl ? ''
+    : `<div class="dl-viewsw dl-viewsw-main tc-collsw">
+        <button data-coll-view="tiles" class="${state.tcCollView === 'tiles' ? 'on' : ''}" title="一个合集一块方块，封面是里面第一个视频">▦ 方块</button>
+        <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
+      </div>`;
+  view.innerHTML = `<div class="dl-top"><h1>🗂 标签本地合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归类，合集不占下载页其它位置</small></h1>
+      <span class="tc-sp"></span>${collViewSw}</div>
     <div class="dl-pages tc-pages">
       <button class="dl-page" data-dlpage="done">✓ 已完成<small>${allItems.filter(x => x.status === 'done').length}</small></button>
       <button class="dl-page" data-dlpage="busy">⏬ 下载中<small>${allItems.filter(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused')).length}</small></button>
@@ -3768,7 +3849,7 @@ async function renderTagCollPage(allItems) {
         </div>
       </div>
     </div>
-    <div class="tc-list">${collHtml || '<div class="empty">还没有标签合集。下面起个名字、选几个标签就能建一个。</div>'}</div>
+    <div class="tc-list"><div id="tcCollEdit" class="tc-colledit"></div>${collHtml}</div>
     <div class="tc-create" id="tcCreateBox">
       <div class="tc-create-hd"><b>＋ 新建合集</b><span class="hint">选标签 → 打了这些标签的下载视频会自动进来</span><span class="tc-sp"></span><button class="mini" id="tcCreateTog">🏷 选标签</button></div>
       <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
@@ -3779,6 +3860,7 @@ async function renderTagCollPage(allItems) {
       </div>
       <div class="tc-row"><button class="mini on" id="tcCreate">创建合集</button><span class="hint" id="tcPicked">${preset.size ? `已按勾选视频预选 ${preset.size} 个标签` : '点上面的标签选中，可多选'}</span></div>
     </div>`;
+
   const picked = new Set(preset);
   const pickedEl = document.getElementById('tcPicked');
   const pickRoot = document.getElementById('tcPick');
@@ -4272,53 +4354,130 @@ async function renderTagCollPage(allItems) {
       toast('合集已创建'); refresh();
     } catch (e) { toast('创建失败：' + e.message, 5000); b.disabled = false; b.textContent = '创建合集'; }
   };
-  view.querySelectorAll('.tc-card').forEach(card => {
-    const id = card.dataset.id;
-    const coll = colls.find(c => c.id === id);
-    // 封面+标题点一下就从这个合集连播（跟筛选结果栏的手感一致）
-    const cardItems = (coll && coll.items || []).filter(it => it.exists && it.path);
-    const playFrom = (el) => {
-      if (!cardItems.length) { toast('这个合集里还没有能播的视频'); return; }
-      const path = el && el.closest('.tc-item') ? el.closest('.tc-item').dataset.path : '';
-      const at = Math.max(0, cardItems.findIndex(it => it.path === path));
-      if (typeof playLocal === 'function') playLocal(cardItems[at], { queue: cardItems, index: at, keepOrder: true, autoplay: true });
-    };
-    card.querySelectorAll('[data-act="tc-play"]').forEach(b => b.onclick = (ev) => { ev.stopPropagation(); playFrom(null); });
-    card.querySelectorAll('.tc-item').forEach(itEl => {
-      itEl.onclick = (ev) => { if (ev.target.closest('.tc-rm')) return; playFrom(itEl); };
-    });
-    card.querySelectorAll('[data-act="tc-edit"]').forEach(b => b.onclick = async () => {
-      const name = (card.querySelector('b').textContent || '').trim();
-      const cur = new Set(coll.tags || []);
-      // 用一个内联小面板改名字 + 重选标签
-      const box = card.querySelector('.tc-bind');
-      box.innerHTML = `<div class="tc-editbox"><input class="tc-ename" value="${esc(name)}" maxlength="60" />
-        ${pickListHtml('data-v', v => cur.has(v))}
-        <button class="mini on" data-act="tc-save">保存</button><button class="mini" data-act="tc-cancel">取消</button></div>`;
-      const sel2 = new Set(cur);
-      box.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
-        const v = el.dataset.v; if (sel2.has(v)) sel2.delete(v); else sel2.add(v); el.classList.toggle('on', sel2.has(v));
-      });
-      box.querySelector('[data-act="tc-cancel"]').onclick = refresh;
-      box.querySelector('[data-act="tc-save"]').onclick = async () => {
-        const nm = (box.querySelector('.tc-ename').value || '').trim();
-        if (!nm || !sel2.size) { toast('名字和标签都要有'); return; }
-        try { await api('/api/tag-colls/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name: nm, tags: [...sel2] }) }); toast('已保存'); refresh(); }
-        catch (e) { toast('保存失败：' + e.message, 5000); }
-      };
-    });
-    card.querySelectorAll('[data-act="tc-del"]').forEach(b => b.onclick = async () => {
-      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = '确认删？'; setTimeout(() => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = '🗑 删合集'; } }, 3200); return; }
-      try { await api('/api/tag-colls/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); toast('合集已删'); refresh(); }
-      catch (e) { toast('删除失败：' + e.message, 5000); }
-    });
-    card.querySelectorAll('.tc-rm').forEach(b => b.onclick = async (ev) => {
-      ev.stopPropagation();
-      const path = b.closest('.tc-item').dataset.path;
-      try { await api('/api/tag-colls/member', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, path, add: false }) }); refresh(); }
-      catch (e) { toast('移出失败：' + e.message, 5000); }
-    });
+  // ── 合集交互：视图切换 / 点开 / 折叠 / 内视图 / 播放 / 改名 / 删 / 卡片操作 ──
+  const saveCollShut = () => { try { localStorage.setItem('tcCollShut', JSON.stringify([...state.tcCollShut])); } catch (e) {} };
+  const saveCollInner = () => { try { localStorage.setItem('tcCollInner', JSON.stringify(state.tcCollInner)); } catch (e) {} };
+  const refreshKeep = async () => { const y = view.scrollTop; await refresh(); view.scrollTop = y; };
+  const collOf = (id) => colls.find(c => c.id === id);
+  view.querySelectorAll('[data-coll-view]').forEach(b => b.onclick = () => {
+    state.tcCollView = b.dataset.collView === 'list' ? 'list' : 'tiles';
+    try { localStorage.setItem('tcCollView', state.tcCollView); } catch (e) {}
+    refreshKeep();
   });
+  // 点合集（方块整块 / 列表的「↗ 打开」）= 进这个合集的详情，一整屏都是它的视频
+  view.querySelectorAll('[data-coll-open]').forEach(el => el.onclick = (ev) => {
+    ev.stopPropagation();
+    state.tcCollOpen = el.dataset.collOpen || '';
+    refreshKeep();
+  });
+  view.querySelectorAll('[data-coll-back]').forEach(b => b.onclick = () => { state.tcCollOpen = ''; refreshKeep(); });
+  // 列表视图里抬头折叠：只切 DOM，不整页重画，滚动位置不动
+  view.querySelectorAll('[data-coll-shut]').forEach(el => el.onclick = (ev) => {
+    if (ev.target.closest('button')) return;
+    const id = el.dataset.collShut || '';
+    const card = el.closest('.dl-group');
+    const shut = !state.tcCollShut.has(id);
+    if (shut) state.tcCollShut.add(id); else state.tcCollShut.delete(id);
+    saveCollShut();
+    if (card) {
+      card.classList.toggle('shut', shut);
+      const bodyEl = card.querySelector('.tc-group-body');
+      if (bodyEl) bodyEl.classList.toggle('hidden', shut);
+      el.title = (shut ? '展开' : '收起') + '这个合集';
+    }
+  });
+  // 合集内的视频怎么排（方块 / 列表），每个合集各记一份
+  view.querySelectorAll('[data-coll-iview]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const id = b.dataset.collId || '';
+    state.tcCollInner[id] = b.dataset.collIview === 'list' ? 'list' : 'tiles';
+    saveCollInner();
+    refreshKeep();
+  });
+  view.querySelectorAll('[data-coll-play]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const c = collOf(b.dataset.collPlay || '');
+    if (!c) return;
+    const q = tcPlayable(c);
+    if (!q.length) { toast('这个合集里还没有能播的视频'); return; }
+    if (typeof playLocal === 'function') playLocal(q[0], { queue: q, index: 0, keepOrder: true, autoplay: true });
+  });
+  // 改名 / 重选标签：统一渲染到合集区顶上那个空位（不塞进卡片里，卡片可以随时重画）
+  view.querySelectorAll('[data-coll-edit]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const c = collOf(b.dataset.collEdit || '');
+    const host = document.getElementById('tcCollEdit');
+    if (!c || !host) return;
+    if (host.dataset.for === c.id) { host.innerHTML = ''; host.dataset.for = ''; return; }
+    host.dataset.for = c.id;
+    const cur = new Set(c.tags || []);
+    host.innerHTML = `<div class="tc-editbox"><div class="tc-create-hd"><b>✎ 改「${esc(c.name)}」</b><span class="hint">改名字、重选标签；勾选进来的视频不受影响</span></div>
+      <input class="tc-ename" value="${esc(c.name)}" maxlength="60" />
+      ${pickListHtml('data-v', v => cur.has(v))}
+      <div class="tc-row"><button class="mini on" data-act="tc-save">保存</button><button class="mini" data-act="tc-cancel">取消</button></div></div>`;
+    const sel2 = new Set(cur);
+    host.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
+      const v = el.dataset.v; if (sel2.has(v)) sel2.delete(v); else sel2.add(v); el.classList.toggle('on', sel2.has(v));
+    });
+    host.querySelector('[data-act="tc-cancel"]').onclick = () => { host.innerHTML = ''; host.dataset.for = ''; };
+    host.querySelector('[data-act="tc-save"]').onclick = async () => {
+      const nm = (host.querySelector('.tc-ename').value || '').trim();
+      if (!nm) { toast('合集名字不能空着'); return; }
+      try {
+        await api('/api/tag-colls/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, name: nm, tags: [...sel2] }) });
+        toast('已保存'); host.innerHTML = ''; host.dataset.for = ''; refresh();
+      } catch (e) { toast('保存失败：' + e.message, 5000); }
+    };
+    try { host.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+  });
+  view.querySelectorAll('[data-coll-del]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const id = b.dataset.collDel || '';
+    if (b.dataset.armed !== '1') {
+      b.dataset.armed = '1'; b.textContent = '确认删？';
+      setTimeout(() => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = '🗑 删合集'; } }, 3200);
+      return;
+    }
+    try { await api('/api/tag-colls/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); toast('合集已删'); if (state.tcCollOpen === id) state.tcCollOpen = ''; refresh(); }
+    catch (e) { toast('删除失败：' + e.message, 5000); }
+  });
+  // 视频卡片（重画时用的就是下载页那两张）：操作条跟下载页同一套分发，外加「✕ 移出」
+  const itemByPath = new Map();
+  colls.forEach(c => (c.items || []).forEach(it => { if (it && it.path) itemByPath.set(it.path, it); }));
+  view.querySelectorAll('.dl-card').forEach(card => {
+    const it = itemByPath.get(card.dataset.path);
+    if (!it) return;
+    const hostEl = card.closest('[data-coll-id]');
+    const c0 = hostEl ? collOf(hostEl.dataset.collId || '') : null;
+    const q = c0 ? tcPlayable(c0) : [it];
+    const at = Math.max(0, q.findIndex(z => z.path === it.path));
+    const playIt = () => { if (typeof playLocal === 'function') playLocal(it, { queue: q, index: at, keepOrder: true, autoplay: true }); };
+    card.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const act = btn.dataset.act;
+      if (act === 'play') playIt();
+      else if (act === 'site') { if (it.code) openVideo(it.code); else toast('这条下载没有记录影片编号'); }
+      else if (act === 'tags') openDlTagPop(it, btn);
+      else if (act === 'folder') { try { await api('/api/open-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) }); } catch (e) { toast(e.message); } }
+      else if (act === 'open') { try { await api('/api/open-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) }); } catch (e) { toast(e.message); } }
+      else if (act === 'copy') copyText(it.path, '路径已复制');
+      else if (act === 'tcrm') {
+        try { await api('/api/tag-colls/member', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c0 ? c0.id : (openColl ? openColl.id : ''), path: it.path, add: false }) }); refresh(); }
+        catch (e) { toast('移出失败：' + e.message, 5000); }
+      } else if (act === 'del') {
+        if (btn.dataset.armed !== '1') {
+          btn.dataset.armed = '1'; btn.textContent = '确认删除？'; btn.classList.add('armed');
+          setTimeout(() => { if (btn.dataset.armed === '1') { btn.dataset.armed = ''; btn.textContent = '🗑 删除'; btn.classList.remove('armed'); } }, 3200);
+          return;
+        }
+        try { await api('/api/downloads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) }); toast('已删除'); refresh(); }
+        catch (e) { toast('删除失败：' + e.message, 5000); }
+      }
+    });
+    const th = card.querySelector('.dl-thumb');
+    if (th) th.onclick = (ev) => { if (ev.target.closest('[data-act]') || ev.target.closest('[data-sel]')) return; playIt(); };
+  });
+  fillRowMeta();
 }
 
 async function renderDownloads() {

@@ -4154,8 +4154,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tc-extra h4 { color: #e8a33d; }
 .tc-n { font-style: normal; font-size: 10px; opacity: .65; margin-left: 3px; }
 .tc-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-.tc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 12px;
-  max-height: 48vh; overflow-y: auto; padding-right: 4px; align-content: start; }
+.tc-list { display: block; }
 .tc-card { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 12px; }
 .tc-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .tc-hd b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46%; }
@@ -4243,6 +4242,48 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
 .tc-picks { display: grid; }
 .tc-editbox .tc-picks { margin: 8px 0; }
+
+/* ── 标签合集：对齐下载页「已下载合集」的方块 / 列表两套排法 ── */
+.tc-tiles { margin: 4px 0 18px; gap: 24px 20px;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.tc-tiles .dl-tile-vsw { flex-wrap: nowrap; }
+.tc-tile { text-align: left; }
+.tc-tile .dl-tile-name { text-align: left; }
+.tc-tile .dl-tile-sub { text-align: left; }
+.tc-tile .dl-tile-vsw { justify-content: flex-start; }
+.tc-tile .dl-pen { position: absolute; top: 6px; right: 6px; z-index: 3; opacity: 0;
+  background: #000000a8; border-radius: 6px; padding: 3px 7px; color: #fff; }
+.tc-tile:hover .dl-pen { opacity: 1; }
+.tc-tile .dl-pen:hover { background: #2a6cff; }
+.tc-tile-warn { position: absolute; right: 8px; top: 8px; font-style: normal;
+  font-size: calc(11px * var(--ui-fs, 1)); padding: 2px 7px; border-radius: 4px;
+  background: #000000a8; color: #ff9a9a; }
+.tc-groups { margin: 2px 0 18px; }
+.tc-group-card { border-bottom: 1px solid rgba(128, 128, 128, .16); padding-bottom: 12px; }
+.tc-group-card:last-child { border-bottom: 0; }
+.tc-group-card .dl-ghead .mini { margin-left: 0; }
+.tc-group-card .dl-ghead small + .mini { margin-left: auto; }
+.tc-group-card .dl-ghead .dl-who { pointer-events: none; }
+.tc-group-card .dl-ghead .dl-viewsw-mini { margin-left: 0; }
+.tc-group-body { margin-top: 2px; }
+.tc-group-body.hidden { display: none; }
+.tc-group-body .dl-grid { margin-bottom: 4px; }
+.tc-group-body .dl-rows { margin: 10px 0 4px; }
+.tc-detail { margin: 2px 0 16px; }
+.tc-detail-hd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid rgba(128, 128, 128, .28); }
+.tc-detail-hd .dl-who-big { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(52%, 720px); }
+.tc-detail .tc-bind { margin: 0 0 12px; }
+.tc-colledit:empty { display: none; }
+.tc-colledit { margin: 0 0 14px; }
+.tc-colledit .tc-pick { max-height: 190px; }
+.tc-colledit .tc-ename { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+html[data-theme="light"] .tc-tile .dl-pen { background: #ffffffcc; color: #333; }
+html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); color: #fff; }
+@media (max-width: 1100px) {
+  .tc-detail-hd .dl-who-big { max-width: 100%; flex: 1 1 100%; }
+}
 .tcf-viewsw { display: inline-flex; gap: 3px; margin-bottom: 8px; align-items: center; }
 .tcf-viewsw button { padding: 3px 10px; font-size: 12px; border: 1px solid rgba(128,128,128,.4);
   background: rgba(128,128,128,.1); color: inherit; border-radius: 6px; cursor: pointer; }
