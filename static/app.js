@@ -2124,6 +2124,18 @@ function soloBindSideHeight(stage, side) {
 function playLocal(x, opts) {
   opts = opts || {};
   if (!x.exists) { toast('文件不在磁盘上了'); return; }
+  // 记住这一趟是从哪一页点进来的：右上角 ✕ / ← 返回 要回到原来那页（比如标签合集），
+  // 不能一律退回「已下载」。上一条 / 下一条 会重复调这个函数，那时 dlPage 没变，记的值也对。
+  // 上一条 / 下一条 / 点播放清单里的其它视频都会再调一次 playLocal，那时页面已经是播放页、
+  // scrollTop 是 0，不能把最初记下的「回来时滚到哪」冲掉，所以只在第一次进播放页时记位置
+  if (!state.soloFrom) {
+    state.soloFrom = { dlPage: state.dlPage, dlScope: state.dlScope, dlAuthor: state.dlAuthor,
+                       scroll: (() => { try { return Math.round(view.scrollTop); } catch (e) { return 0; } })() };
+  } else {
+    state.soloFrom.dlPage = state.dlPage;
+    state.soloFrom.dlScope = state.dlScope;
+    state.soloFrom.dlAuthor = state.dlAuthor;
+  }
   const ext = ((x.name || x.path || '').split('.').pop() || '').toLowerCase();
   if (ext === 'ts') { toast('这是旧的 .ts 分片文件，浏览器放不了，用「打开」交给系统播放器', 6000); return; }
   // 从「▶ 播放全部」进来时带着整个合集：播放器下方按顺序列出来，播完自动接下一集
@@ -2155,7 +2167,7 @@ function playLocal(x, opts) {
         ${x.code ? `<button id="localSite" class="ghost">🌐 原界面</button>` : ''}
         <button id="localFolder" class="ghost">📂 文件夹</button>
         <button id="localOpen" class="ghost">▶ 用系统播放器</button>
-        <button id="localBack" class="ghost">← 返回下载</button>
+        <button id="localBack" class="ghost">${(state.soloFrom && state.soloFrom.dlPage === 'tagcoll') ? '← 返回合集' : '← 返回下载'}</button>
       </div>
       <div class="desc-panel solo-meta"><div class="desc-text" id="soloMeta">读取视频参数…</div></div>
     </div>
@@ -2208,6 +2220,8 @@ function playLocal(x, opts) {
     const host = document.getElementById('soloQhost');
     if (!host || !baseQ) return;
     q = opts.keepOrder ? [...baseQ] : soloOrdered(baseQ, qkey, qmode);
+    // 重画前把清单滚到哪儿记下来：切上一条/下一条时清单别跳回顶
+    const keepQ = (() => { const o = host.querySelector('.solo-qlist'); return o ? o.scrollTop : 0; })();
     host.innerHTML = soloQueueHtml(q, x.path, qmode, qview);
     fillSoloThumbs(host, q);
     const bar = host.querySelector('#soloQbar');
@@ -2283,10 +2297,15 @@ function playLocal(x, opts) {
         paintQueue();
       };
     });
-    // 当前这条滚进视野（自动接下一集时不然看不到进度）
+    // 当前这条滚进视野（自动接下一集时不然看不到进度）。
+    // 只调清单自己的 scrollTop —— 用 scrollIntoView 会连整页一起滚，
+    // 结果播放器被顶到屏幕外面，看上去像「跳到清单里去了」。
+    if (keepQ) { try { list.scrollTop = keepQ; } catch (e) {} }
     const act = host.querySelector('.sq-item.active');
-    if (act && act.scrollIntoView) {
-      try { act.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    if (act && list) {
+      const rr = act.getBoundingClientRect(), qr = list.getBoundingClientRect();
+      if (rr.top < qr.top) list.scrollTop -= (qr.top - rr.top) + 4;
+      else if (rr.bottom > qr.bottom) list.scrollTop += (rr.bottom - qr.bottom) + 4;
     }
   };
   if (baseQ) paintQueue();
@@ -2320,7 +2339,7 @@ function playLocal(x, opts) {
   document.getElementById('localOpen').onclick = () => post('/api/open-file', { path: x.path });
   const siteBtn = document.getElementById('localSite');
   if (siteBtn) siteBtn.onclick = () => { if (x.code) openVideo(x.code); else toast('这条下载没有记录影片编号'); };
-  document.getElementById('localBack').onclick = () => navBackOr(() => showDownloads());
+  // ← 返回的绑定放到下面 closeSolo 定义之后再挂（提前引用会踩 TDZ）
   // 左缘透明按钮：折叠 / 展开右侧信息栏
   const peek = document.getElementById('sidePeek');
   if (peek) {
@@ -2416,10 +2435,49 @@ function playLocal(x, opts) {
     setTimeout(placeSoloPeek, 1200);
   }
   try { if (localStorage.getItem('soloSideShut') === '1') peek.click(); } catch (e) {}
-  document.getElementById('stageClose').onclick = () => navBackOr(() => showDownloads());
+  // ✕ 和 ← 返回：回到点进来时那一页。从标签合集点进来的就回标签合集（连点开的那一层都留着），
+  // 从「已下载」点进来的还是回「已下载」。
+  // 重画页面后内容高度是慢慢长出来的（还要等封面/缩略图），只设一两次 scrollTop 会被后续布局吃掉，
+  // 所以每隔 80ms 往目标位置推一次，直到到位或者超时
+  const putSlow = (yy) => {
+    if (!(yy > 0)) return;
+    let n = 0;
+    const t = setInterval(() => {
+      n++;
+      try { view.scrollTop = yy; } catch (e) {}
+      if (Math.abs((view.scrollTop || 0) - yy) < 4 || n > 30) clearInterval(t);
+    }, 80);
+    try { view.scrollTop = yy; } catch (e) {}
+  };
+  const closeSolo = async () => {
+    const f = state.soloFrom || null;
+    state.soloFrom = null;
+    if (f && f.dlPage === 'tagcoll') {
+      state.dlPage = 'tagcoll';
+      try {
+        while (navStack.length && /^playLocal\|/.test(navStack[navStack.length - 1].key)) navStack.pop();
+        if (navStack.length && /^showDownloads\|/.test(navStack[navStack.length - 1].key)) navStack.pop();
+        navFwd.length = 0;
+        navCur = { key: 'showDownloads|tagcoll', run: () => { state.dlPage = 'tagcoll'; state.dlGenre = ''; renderDownloads(); } };
+      } catch (e) {}
+      // 必须等渲染落地再滚：renderDownloads 是异步拉数据的，提前设 scrollTop 会被重画吃掉
+      await renderDownloads();
+      putSlow(Number(f.scroll) || 0);
+      return;
+    }
+    navBackOr(() => showDownloads());
+    // 从「已下载」之类的页面点进来的，也回到原来滚到的位置
+    putSlow(Number(f && f.scroll) || 0);
+  };
+  document.getElementById('stageClose').onclick = closeSolo;
+  const backBtn2 = document.getElementById('localBack');
+  if (backBtn2) backBtn2.onclick = closeSolo;
   // 进来先停在预览图上，不自动起播（想放就点中间那个播放键 / 底下的 ▶）
   const hintEl = document.getElementById('stageHint');
   if (hintEl) hintEl.textContent = '点中间播放';
+  // 换片 / 切上一条下一条时页面滚动会继承上一页（清单滚过 1000px，进来就看不见播放器），
+  // 一律回到顶端：第一眼永远是播放器，清单在下面按需往下翻。
+  try { view.scrollTop = 0; } catch (e) {}
 }
 
 // 列表视图中间那栏：本地视频参数（批量拉一次，前端也缓存，切视图不重复请求）
