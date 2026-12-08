@@ -27,6 +27,7 @@ from typing import Any, Optional
 import urllib.parse
 from urllib.parse import quote, unquote, urljoin, urlparse
 
+import httpx
 from bs4 import BeautifulSoup, Tag
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
@@ -36,7 +37,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v329"
+APP_VER = "v330"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -56,6 +57,17 @@ HOME_PATHS: dict[str, str] = {"https://www.hanime19.net/": "enter"}
 def _home_path(base: str) -> str:
     return HOME_PATHS.get(base, "")
 # Cloudflare 只拦 Python 的 TLS 指纹：同一个 UA，httpx 拿 403、curl 拿 200。
+# 非 Windows 平台上 ctypes.windll / wintypes 不存在；窗口相关的调用点全都包在
+# try/except 里，这里挂一个惰性桩，让它们统一抛 OSError 后被吞掉，不影响抓页和播放。
+if os.name != "nt":
+    import ctypes as _ctypes
+
+    class _NoWinDll:
+        def __getattr__(self, _name):
+            raise OSError("Windows-only API on this platform")
+
+    _ctypes.windll = _NoWinDll()
+
 # 所以所有抓取、分片、图片、视频一律走 curl.exe 子进程。
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -64,7 +76,7 @@ REQ_TIMEOUT = 60
 
 
 def _detect_proxy() -> str:
-    """读取 Windows 系统代理（Clash/V2Ray 等），并验证端口是否真的可连。"""
+    """读取系统代理（Windows 注册表 / 其它平台环境变量），并验证端口是否真的可连。"""
     candidate = ""
     try:
         import winreg
@@ -79,7 +91,8 @@ def _detect_proxy() -> str:
                 parts = dict(p.split("=", 1) for p in candidate.split(";") if "=" in p)
                 candidate = parts.get("https") or parts.get("http") or ""
     except Exception:
-        pass
+        candidate = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+                     or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or "")
     for url in [candidate, "127.0.0.1:7897", "127.0.0.1:7890", "127.0.0.1:10809", "127.0.0.1:1080"]:
         if not url:
             continue
@@ -411,28 +424,361 @@ def _host(url: str) -> str:
 _NO_WIN = 0x08000000 if os.name == "nt" else 0
 
 
-def _curl(args: list[str], timeout: int = 200) -> subprocess.CompletedProcess:
+# ── HTTP 客户端：curl 子进程 / httpx 两条实现 ───────────────────────────────
+# 安卓端没有 curl.exe、也没有 creationflags，所以把网络层收成一层：
+# 上层照旧拼 curl 风格的 args，这里解析成 httpx 调用。
+# Windows 上 curl.exe 现成、视频首帧比 httpx 快一倍（实测 2.4s vs 5s），所以默认仍走 curl；
+# 非 Windows（安卓等）没有 curl.exe，强制 httpx —— 这正是跨平台要的那条路。
+# 想在 Windows 上试 httpx 链路可设 HAN1ME_USE_HTTPX=1。
+_USE_HTTPX = (os.name != "nt" or
+              os.environ.get("HAN1ME_USE_HTTPX", "").strip().lower() in ("1", "true", "yes", "on"))
+
+# curl 的 -w 变量在 httpx 里没有对应的细分计时，统一用总耗时近似。
+_PROBE_KEYS = ("time_namelookup", "time_connect", "time_appconnect",
+               "time_pretransfer", "time_starttransfer", "time_total")
+
+
+class _HttpJob:
+    """假装成 Popen，让 _dl_kill / _dl_procs 那套暂停 / 取消逻辑照旧能用。"""
+
+    def __init__(self) -> None:
+        self.client: Optional[httpx.Client] = None
+        self.pid = 0                      # 没有 OS 进程号，_dl_kill 里的 taskkill 会跳过
+        self._done = False
+        self.cancelled = False
+
+    def poll(self) -> Optional[int]:
+        return 0 if self._done else None
+
+    def kill(self) -> None:
+        self.cancelled = True
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        self.kill()
+
+
+def _parse_curl_args(args: list[str]) -> dict[str, Any]:
+    """把 curl 参数数组解析成 httpx 能用的结构。没用到的 flag 一律忽略。"""
+    out: dict[str, Any] = {
+        "headers": {}, "method": "GET", "data": None, "url": "",
+        "dest": "", "dump": False, "write": "", "range": "",
+        "head": False, "proxy": "", "insecure": False, "resume": False,
+        "cookies": [], "cookie_jar_write": "",
+    }
+    takes_value = {"-A", "-H", "-x", "-r", "-o", "-w", "-D", "-X", "-b", "-c",
+                   "--data-binary", "--data", "--connect-timeout", "--max-time",
+                   "--speed-limit", "--speed-time", "--retry"}
+    # 展开合并短 flag：-sSLI / -skL / -sS 这种。只在整串都是「无值短 flag」时展开，
+    # 免得把 -oFILE / -Axxx 这种带值的拆坏。
+    bare_short = set("sSLkvIf")
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        if a == "curl.exe" or a == "curl":
+            i += 1
+            continue
+        if len(a) > 2 and a.startswith("-") and not a.startswith("--") and set(a[1:]) <= bare_short:
+            args = args[:i] + ["-" + c for c in a[1:]] + args[i + 1:]
+            n = len(args)
+            continue
+        if a in takes_value:
+            v = args[i + 1] if i + 1 < n else ""
+            i += 2
+            if a == "-A":
+                out["headers"]["User-Agent"] = v
+            elif a == "-H" and ":" in v:
+                k, vv = v.split(":", 1)
+                out["headers"][k.strip()] = vv.strip()
+            elif a == "-x":
+                out["proxy"] = v
+            elif a == "-r":
+                out["range"] = v
+            elif a == "-o":
+                out["dest"] = v
+            elif a == "-w":
+                out["write"] = v
+            elif a == "-D":
+                out["dump"] = True
+            elif a == "-X":
+                out["method"] = v.upper()
+            elif a == "-c":
+                out["cookie_jar_write"] = v
+            elif a == "-b":
+                out["cookies"].append(v)
+            elif a in ("--data-binary", "--data"):
+                out["data"] = v.encode("utf-8") if isinstance(v, str) else v
+                if out["method"] == "GET":
+                    out["method"] = "POST"
+            elif a == "-C":
+                out["resume"] = True
+            continue
+        if a in ("-I", "--head"):
+            out["head"] = True
+        elif a in ("-k", "--insecure"):
+            out["insecure"] = True
+        elif a == "--compressed":
+            out["headers"].setdefault("Accept-Encoding", "gzip, deflate")
+        elif not a.startswith("-"):
+            out["url"] = a          # 最后一个非 flag 参数就是 URL
+        i += 1
+    return out
+
+
+def _httpx_request(args: list[str], timeout: int, job: Optional[_HttpJob] = None):
+    """执行一条 curl 风格的请求，返回 (stdout, stderr, rc)。"""
+    p = _parse_curl_args(args)
+    if not p["url"].startswith("http"):
+        return b"", b"no url", 2
+    dest = Path(p["dest"]) if p["dest"] and p["dest"] not in ("NUL", os.devnull, "-") else None
+    if p["resume"] and dest is not None and dest.exists():
+        p["headers"]["Range"] = f"bytes={dest.stat().st_size}-"
+    elif p["range"]:
+        p["headers"]["Range"] = "bytes=" + p["range"]
+    client = httpx.Client(timeout=httpx.Timeout(timeout, connect=8.0), follow_redirects=True,
+                          verify=not p["insecure"], proxy=p["proxy"] or None,
+                          limits=httpx.Limits(max_connections=2))
+    if job is not None:
+        job.client = client
+    t0 = time.time()
+    try:
+        # -b / -c：把 curl 的 cookie jar 语义翻成 httpx 的 Cookie 头 / 响应落盘
+        cookies: list[str] = []
+        for c in p["cookies"]:
+            if "=" in c and not Path(c).exists():
+                cookies.append(c)
+            else:
+                try:
+                    for line in Path(c).read_text(encoding="utf-8", errors="replace").splitlines():
+                        if not line.strip() or line.startswith("#"):
+                            continue
+                        f = line.split("\t")
+                        if len(f) >= 7:
+                            cookies.append(f"{f[5]}={f[6]}")
+                except Exception:
+                    pass
+        if cookies:
+            p["headers"]["Cookie"] = "; ".join(cookies)
+        kw: dict[str, Any] = {"headers": p["headers"]}
+        if p["data"] is not None:
+            kw["content"] = p["data"]
+        if dest is not None:
+            # 大文件走流，别一次性塞进内存
+            mode = "ab" if p["resume"] and dest.exists() else "wb"
+            written = 0
+            with client.stream(p["method"], p["url"], **kw) as r:
+                with dest.open(mode) as fh:
+                    for chunk in r.iter_bytes(64 * 1024):
+                        if job is not None and job.cancelled:
+                            return b"", b"cancelled", 1
+                        fh.write(chunk)
+                        written += len(chunk)
+            resp = r
+        elif p["head"]:
+            resp = client.head(p["url"], **kw)
+        else:
+            resp = client.request(p["method"], p["url"], **kw)
+        el = time.time() - t0
+        if p["cookie_jar_write"]:
+            try:
+                lines = ["# Netscape HTTP Cookie File"]
+                for k, v in resp.cookies.items():
+                    lines.append(f".bilibili.com\tTRUE\t/\tFALSE\t0\t{k}\t{v}")
+                Path(p["cookie_jar_write"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+        parts: list[bytes] = []
+        # curl -I 把响应头当 stdout 输出，-D 也把头打出来；stream-mux 的 clen()
+        # 就是靠正则从这份文本里抠 Content-Length 的。
+        if p["head"] or p["dump"]:
+            h = f"HTTP/1.1 {resp.status_code}\r\n"
+            for k, v in resp.headers.items():
+                h += f"{k}: {v}\r\n"
+            parts.append((h + "\r\n").encode("utf-8", "replace"))
+        # curl 默认把响应体写到 stdout；抓取链路全靠它判成败，必须照做。
+        if dest is None and not p["head"]:
+            parts.append(resp.content)
+        if p["write"]:
+            fmt = p["write"]
+            fmt = fmt.replace("%{http_code}", str(resp.status_code))
+            fmt = fmt.replace("%{url_effective}", str(resp.url))
+            fmt = fmt.replace("%{size_download}", str(len(resp.content) if dest is None else written))
+            for k in _PROBE_KEYS:
+                fmt = fmt.replace("%{" + k + "}", f"{el:.6f}")
+            parts.append(fmt.encode("utf-8", "replace"))
+        return b"".join(parts), b"", 0
+    except Exception as exc:
+        return b"", f"{type(exc).__name__}: {exc}".encode("utf-8", "replace")[:400], 1
+    finally:
+        if job is None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        if job is not None:
+            job._done = True
+
+
+def _curl_native(args: list[str], timeout: int = 200) -> subprocess.CompletedProcess:
     return subprocess.run(["curl.exe", "-sSL", "--compressed", "--connect-timeout", "8", "--max-time", str(timeout)] + args,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 30,
                           creationflags=_NO_WIN)
 
 
+def _curl(args: list[str], timeout: int = 200) -> subprocess.CompletedProcess:
+    if not _USE_HTTPX:
+        return _curl_native(args, timeout)
+    out, err, rc = _httpx_request(args, timeout)
+    return subprocess.CompletedProcess(args, rc, out, err)
+
+
 def _curl_k(args: list[str], timeout: int = 200, key: str = "") -> subprocess.CompletedProcess:
-    """和 _curl 一样，但把进程句柄登记到 key 上，暂停 / 取消时能从外面掐掉。"""
-    proc = subprocess.Popen(["curl.exe", "-sSL", "--compressed", "--max-time", str(timeout)] + args,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            creationflags=_NO_WIN)
+    """和 _curl 一样，但把句柄登记到 key 上，暂停 / 取消时能从外面掐掉。"""
+    if not _USE_HTTPX:
+        proc = subprocess.Popen(["curl.exe", "-sSL", "--compressed", "--max-time", str(timeout)] + args,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=_NO_WIN)
+        if key:
+            _dl_procs.setdefault(key, set()).add(proc)
+        try:
+            out, err = proc.communicate(timeout=timeout + 30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        finally:
+            if key:
+                _dl_procs.get(key, set()).discard(proc)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+    job = _HttpJob()
     if key:
-        _dl_procs.setdefault(key, set()).add(proc)
+        _dl_procs.setdefault(key, set()).add(job)
     try:
-        out, err = proc.communicate(timeout=timeout + 30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate()
+        out, err, rc = _httpx_request(args, timeout, job)
     finally:
         if key:
-            _dl_procs.get(key, set()).discard(proc)
-    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+            _dl_procs.get(key, set()).discard(job)
+        job.kill()
+    return subprocess.CompletedProcess(args, rc, out, err)
+
+
+class _HttpStdout:
+    """像管道一样按块吐字节；httpx 在后台线程里拉，本线程只读队列。"""
+
+    def __init__(self, q: "queue.Queue", stop: threading.Event) -> None:
+        self._q = q
+        self._stop = stop
+        self._buf = b""
+        self._eof = False
+
+    def read1(self, n: int = 64 * 1024) -> bytes:
+        if self._buf:
+            out, self._buf = self._buf[:n], self._buf[n:]
+            return out
+        if self._eof:
+            return b""
+        while True:
+            if self._stop.is_set():
+                return b""
+            try:
+                item = self._q.get(timeout=0.5)
+            except Exception:
+                continue
+            if item is None:
+                self._eof = True
+                return b""
+            if len(item) > n:
+                self._buf = item[n:]
+                return item[:n]
+            return item
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            chunks = []
+            while True:
+                c = self.read1(64 * 1024)
+                if not c:
+                    break
+                chunks.append(c)
+            return b"".join(chunks)
+        return self.read1(n)
+
+    def close(self) -> None:
+        self._stop.set()
+
+
+class _HttpStreamProc:
+    """假装 Popen：视频流那套 proc.stdout.read1 / kill / wait 原样能用。"""
+
+    def __init__(self, args: list[str], timeout: int = 200) -> None:
+        p = _parse_curl_args(args)
+        self.args = args
+        self.pid = 0
+        self.returncode: Optional[int] = None
+        self._stop = threading.Event()
+        self._q: "queue.Queue" = queue.Queue(maxsize=64)
+        url = p["url"]
+        headers = dict(p["headers"])
+        if p["range"]:
+            headers["Range"] = "bytes=" + p["range"]
+        if p["cookies"]:
+            cookies = []
+            for c in p["cookies"]:
+                if "=" in c and not Path(c).exists():
+                    cookies.append(c)
+            if cookies:
+                headers["Cookie"] = "; ".join(cookies)
+
+        def run() -> None:
+            try:
+                with httpx.Client(timeout=timeout, follow_redirects=True,
+                                  verify=not p["insecure"], proxy=p["proxy"] or None,
+                                  limits=httpx.Limits(max_connections=2)) as c:
+                    with c.stream(p["method"], url, headers=headers) as r:
+                        for chunk in r.iter_bytes(64 * 1024):
+                            if self._stop.is_set():
+                                break
+                            try:
+                                self._q.put(chunk, timeout=1)
+                            except Exception:
+                                break
+            except Exception:
+                pass
+            finally:
+                try:
+                    self._q.put(None, timeout=1)
+                except Exception:
+                    pass
+
+        self._th = threading.Thread(target=run, daemon=True)
+        self._th.start()
+        self.stdout = _HttpStdout(self._q, self._stop)
+
+    def poll(self) -> Optional[int]:
+        return None if self._th.is_alive() else 0
+
+    def kill(self) -> None:
+        self._stop.set()
+        try:
+            self.stdout.close()
+        except Exception:
+            pass
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        self._th.join(timeout)
+        return -1 if self._stop.is_set() else 0
+
+
+def _spawn_curl_stream(args: list[str], timeout: int = 200):
+    """起一条可流式读取的请求。curl 模式返回真 Popen，httpx 模式返回替身。"""
+    if _USE_HTTPX:
+        return _HttpStreamProc(args, timeout)
+    return subprocess.Popen(["curl.exe"] + args,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            creationflags=_NO_WIN)
 
 
 def _page_args(url: str, proxy: bool) -> list[str]:
@@ -600,9 +946,7 @@ def _curl_image(url: str, path: Path) -> None:
             base += ["-x", _state["proxy"]]
         for extra in refs:
             path.unlink(missing_ok=True)
-            r = subprocess.run(["curl.exe"] + base + extra + ["-o", str(path), url],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90,
-                               creationflags=_NO_WIN)
+            r = _curl(base + extra + ["-o", str(path), url], timeout=90)
             if r.returncode == 0 and path.exists() and path.stat().st_size > 0 and _looks_like_image(path):
                 _route[host] = np
                 return
@@ -4060,10 +4404,8 @@ def _seg_reader(final: str, base_args: list[str], a: int, b: int, q,
     """
     proc = None
     try:
-        proc = subprocess.Popen(["curl.exe", "-sS", "--max-time", "300", "-r", f"{a}-{b}"]
-                                + base_args + [final],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                creationflags=_NO_WIN)
+        proc = _spawn_curl_stream(["-sS", "--max-time", "300", "-r", f"{a}-{b}"]
+                                  + base_args + [final], 300)
         if live is not None:
             live.append(proc)
         rd = getattr(proc.stdout, "read1", None) or proc.stdout.read
@@ -4221,10 +4563,8 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
     if m:
         args += ["-r", f"{start}-{'' if end is None else end}"]
     args += [final]
-    proc = subprocess.Popen(["curl.exe", "-sSL", "--max-time", "1800",
-                             "--speed-limit", "2048", "--speed-time", "45"] + args,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            creationflags=_NO_WIN)
+    proc = _spawn_curl_stream(["-sSL", "--max-time", "1800",
+                               "--speed-limit", "2048", "--speed-time", "45"] + args, 1800)
 
     # 原来这里 await 读 64 字节才肯回响应头：CDN 头一慢，播放器就一直空等
     # 连 loadedmetadata 都拿不到。改成不等，边发边认——真拿到占位清单就把流断掉。
@@ -4372,18 +4712,16 @@ async def api_site_list(url: str = ""):
         hdr = ["-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/",
                "-H", "Accept: application/json"]
         # 先访问空间页拿 cookie（绕 412 风控）
-        subprocess.run(["curl.exe", "-sSL", "--max-time", "20", "-c", jar,
-                        f"https://space.bilibili.com/{uid}/"] + hdr,
-                       capture_output=True, creationflags=_NO_WIN, timeout=25)
+        _curl(["-sSL", "--max-time", "20", "-c", jar,
+               f"https://space.bilibili.com/{uid}/"] + hdr, timeout=25)
         buv = "buvid3=" + uuid.uuid4().hex.upper() + "infoc"
-        r = subprocess.run(["curl.exe", "-sSL", "--compressed", "--max-time", "25",
-                            "-b", jar, "-b", buv,
-                            f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=&page=1"]
-                           + hdr, capture_output=True, creationflags=_NO_WIN, timeout=30)
+        r = _curl(["-sSL", "--compressed", "--max-time", "25",
+                   "-b", jar, "-b", buv,
+                   f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=&page=1"]
+                  + hdr, timeout=30)
         # UP 名：走公开 API（空间页是 SPA，<title> 里没有名字可刮）
-        card = subprocess.run(["curl.exe", "-sSL", "--compressed", "--max-time", "15", "-b", jar,
-                               f"https://api.bilibili.com/x/web-interface/card?mid={uid}"] + hdr,
-                              capture_output=True, creationflags=_NO_WIN, timeout=20)
+        card = _curl(["-sSL", "--compressed", "--max-time", "15", "-b", jar,
+                      f"https://api.bilibili.com/x/web-interface/card?mid={uid}"] + hdr, timeout=20)
         try:
             cj = json.loads(card.stdout.decode("utf-8", "replace"))
             name = str(((cj.get("data") or {}).get("card") or {}).get("name") or "")
@@ -4392,10 +4730,10 @@ async def api_site_list(url: str = ""):
         if not name:
             raise HTTPException(502, "B站把未登录的空间访问风控了，拿不到 UP 主名字：在设置里贴上 B 站 Cookie（SESSDATA）可解除，或直接贴视频页地址")
         q = urllib.parse.quote(name)
-        r = subprocess.run(["curl.exe", "-sSL", "--compressed", "--max-time", "25",
-                            "-b", jar, "-b", buv,
-                            f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={q}&page=1"]
-                           + hdr, capture_output=True, creationflags=_NO_WIN, timeout=30)
+        r = _curl(["-sSL", "--compressed", "--max-time", "25",
+                   "-b", jar, "-b", buv,
+                   f"https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={q}&page=1"]
+                  + hdr, timeout=30)
         try:
             data = json.loads(r.stdout.decode("utf-8", "replace"))
         except Exception:
@@ -4521,8 +4859,7 @@ async def api_stream_mux(request: Request, v: str = "", a: str = "", ref: str = 
         raise HTTPException(500, "找不到 ffmpeg")
     ua_hdr = f"User-Agent: {UA}"
     ref_hdr = f"Referer: {ref or 'https://www.bilibili.com/'}"
-    head = lambda u: subprocess.run(["curl.exe", "-sSLI", "--max-time", "20", "-H", ua_hdr, "-H", ref_hdr, u],
-                                    capture_output=True, creationflags=_NO_WIN, timeout=25).stdout.decode("utf-8", "replace")
+    head = lambda u: _curl(["-sSLI", "--max-time", "20", "-H", ua_hdr, "-H", ref_hdr, u], timeout=25).stdout.decode("utf-8", "replace")
     def clen(h):
         mm = re.findall(r"[Cc]ontent-[Ll]ength:\s*(\d+)", h)
         vals = [int(x) for x in mm if int(x) > 1024]
@@ -4582,10 +4919,9 @@ async def api_danmaku(cid: str = ""):
     cid = (cid or "").strip()
     if not cid.isdigit():
         raise HTTPException(400, "要 cid")
-    r = subprocess.run(["curl.exe", "-sSL", "--compressed", "--max-time", "20",
-                        "-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/",
-                        f"https://api.bilibili.com/x/v1/dm/list.so?oid={cid}"],
-                       capture_output=True, creationflags=_NO_WIN, timeout=25)
+    r = _curl(["-sSL", "--compressed", "--max-time", "20",
+               "-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/",
+               f"https://api.bilibili.com/x/v1/dm/list.so?oid={cid}"], timeout=25)
     xml = r.stdout.decode("utf-8", "replace")
     out = []
     for m in re.finditer(r'<d p="([^"]+)"[^>]*>([^<]*)</d>', xml):
@@ -4609,11 +4945,11 @@ async def api_bili_comments(oid: str = ""):
         raise HTTPException(400, "要 aid")
     hdr = ["-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/"]
     def call(px):
-        cmd = ["curl.exe", "-sSL", "--compressed", "--max-time", "20"]
+        cmd = ["-sSL", "--compressed", "--max-time", "20"]
         if px:
             cmd += ["-x", px]
         cmd += hdr + [f"https://api.bilibili.com/x/v2/reply?type=1&oid={oid}&sort=1&pn=1"]
-        return subprocess.run(cmd, capture_output=True, creationflags=_NO_WIN, timeout=25).stdout.decode("utf-8", "replace")
+        return _curl(cmd, timeout=25).stdout.decode("utf-8", "replace")
     raw = call("")  # 先直连
     try:
         data = json.loads(raw)

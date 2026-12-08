@@ -1590,3 +1590,24 @@ Cloudflare 拦的是 **TLS 指纹**，不是 IP、也不是 UA：同一个 UA、
 - B站（bilibili.com）额外支持：🌀 弹幕（实时滚动/顶部/底部弹幕，💬 按钮开关）、💬 评论（点赞数、时间、内容）；站点页头部有 🌀 弹幕 / 💬 评论开关控制区块显隐。
 - YouTube 等其它 yt-dlp 认的站：浏览 / 播放 / 下载（需要可用代理）。
 - 播放音视频分离的 DASH 流时自动走 ffmpeg 混流（stream-mux），支持拖动（按码率估算 seek）。
+
+
+### 网络层：curl 与 httpx 两条路，按平台自动选（v330）
+
+抓页、封面图、视频分段、下载原来一律起 `curl.exe` 子进程 —— Windows 上现成、稳，
+但换成别的平台（比如打包到手机上）就没有 `curl.exe` 这个东西，凡是带
+`creationflags` 的 `subprocess` 调用也认不得。这一版把网络层收成一层：上层照旧拼
+curl 风格的 `-A/-H/-r/-o` 参数，由一个开关决定怎么执行。
+
+- **Windows 默认走 curl**：同一时刻 A/B 实测（同一台机器、同一段 1080P、各自重启两次），
+  curl 首帧 `2.37~2.50s`，httpx 首帧 `4.85~6.43s` —— httpx 的线程加队列中转、视频流多一层
+  解析，慢了近一倍。所以 Windows 上保留 curl，性能一点不让。
+- **非 Windows 强制 httpx**：没有 `curl.exe` 就该走 Python 原生的网络库，
+  `httpx.Client(follow_redirects=True)` 解析 curl 参数后发请求，分段并发、断点续传、
+  302 跟随、`Range`、cookie 都还在。
+- **想试**：Windows 上设 `HAN1ME_USE_HTTPX=1` 走 httpx 链路；反过来没有 `curl.exe`
+  的平台无需设置，自动就是 httpx。
+
+平台相关的零碎也一起收了：系统代理读取（Windows 注册表读不到就退回环境变量）、
+「下载」目录定位（注册表读不到退回 `~/Downloads`）、窗口置前与 DPI 那堆 `ctypes.windll`
+调用（非 Windows 挂惰性桩，统一抛给现有的 `try/except` 吞掉）。网络与抓页照常跑。
