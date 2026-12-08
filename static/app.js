@@ -5242,6 +5242,10 @@ async function openVideo(code, opts) {
           el.dataset.checked = on ? '1' : '0';
           el.classList.toggle('on', on);
           el.textContent = (on ? '✓ ' : '+ ') + el.textContent.replace(/^[✓+]\s*/, '');
+          /* 面板是照 state.playlists 画的，这里不跟着改的话，
+             关掉面板再打开会退回「+ 稍后观看」——明明已经存进去了。 */
+          const item = (state.playlists || []).find(p => String(p.id) === String(el.dataset.list));
+          if (item) item.checked = on;
         };
         paint(willCheck);
         el.dataset.busy = '1';
