@@ -4091,6 +4091,16 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tc-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .tc-row input { flex: 1; margin: 0; }
 .tc-pick { max-height: 230px; overflow: auto; margin: 8px 0; }
+/* 标签栏搜索框：两栏（筛选栏 / 新建合集面板）各自顶上一条，输入即时过滤 */
+.tcf-q { width: 100%; box-sizing: border-box; margin: 0 0 6px; padding: 4px 8px;
+  font: inherit; font-size: calc(12px * var(--ui-fs, 1)); color: inherit;
+  border: 1px solid rgba(128,128,128,.35); border-radius: 7px;
+  background: rgba(128,128,128,.10); }
+.tcf-q::placeholder { color: var(--muted, #999); }
+.tcf-q:focus { outline: none; border-color: #2a6cff; }
+.tcf-col.col-shut .tcf-q { display: none; }
+.dl-tagchip[hidden], .tc-group[hidden], .tcf-qnone[hidden] { display: none !important; }
+.tcf-qnone { padding: 10px 2px; }
 /* 新建合集：选标签时实时预览会进合集的视频，缩略图点一下就能试播 */
 .tc-preview { margin-top: 10px; }
 .tc-prev-hd { font-size: 12px; color: var(--muted, #999); margin: 4px 0 8px;

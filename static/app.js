@@ -3720,8 +3720,8 @@ async function renderTagCollPage(allItems) {
   dlSel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => preset.add(t)); });
   // 官方 / 非官方两栏并排，非官方标签不再挤在官方分组下面
   const pickListHtml = (attr, isOn) => `<div class="tc-picks">
-    <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
-    <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
+    <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="of" type="search" placeholder="🔎 搜官方标签" /><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
+    <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="ex" type="search" placeholder="🔎 搜非官方标签" /><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
   </div>`;
   const collHtml = colls.map(c => {
     const items = c.items || [];
@@ -3760,8 +3760,8 @@ async function renderTagCollPage(allItems) {
         <div class="tcf-results" id="tcfResults"></div>
         <div class="tcf-splitter" id="tcfSplitter" title="拖动调节左右栏宽"></div>
         <div class="tcf-tagcols">
-          <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
-          <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="往上收起 / 放下来">${state.tcfColShutOf ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="of" type="search" placeholder="🔎 搜官方标签" /><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="往上收起 / 放下来">${state.tcfColShutEx ? '▼ 展开' : '▲ 收起'}</button></div><input class="tcf-q" data-q="ex" type="search" placeholder="🔎 搜非官方标签" /><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
         </div>
       </div>
     </div>
@@ -3872,6 +3872,50 @@ async function renderTagCollPage(allItems) {
       if (tagBtn) tagBtn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(it, tagBtn); };
     });
   };
+  // 标签太多不好找：每栏顶上给一个搜索框，输入即时过滤（无命中给提示）
+  if (!state.tcfQ) state.tcfQ = {};
+  const bindTagSearch = (root, key) => {
+    if (!root) return;
+    root.querySelectorAll('.tcf-q').forEach(inp => {
+      const col = inp.closest('.tcf-col');
+      if (!col) return;
+      const k = key + (inp.dataset.q || '');
+      inp.value = state.tcfQ[k] || '';
+      const apply = () => {
+        const q = inp.value.trim().toLowerCase();
+        const box = col.querySelector('.tc-pick');
+        if (!box) return;
+        let shown = 0;
+        box.querySelectorAll('.dl-tagchip').forEach(ch => {
+          // 只按标签名匹配，别把后面那个「出现次数」的数字也算进去
+          let label = ch.textContent;
+          const n = ch.querySelector('.tc-n');
+          if (n) label = label.replace(n.textContent, '');
+          const ok = !q || label.trim().toLowerCase().includes(q);
+          ch.hidden = !ok;
+          if (ok) shown++;
+        });
+        box.querySelectorAll('.tc-group').forEach(g => {
+          g.hidden = ![...g.querySelectorAll('.dl-tagchip')].some(c => !c.hidden);
+        });
+        let none = box.querySelector('.tcf-qnone');
+        if (!none) {
+          none = document.createElement('div');
+          none.className = 'tcf-qnone hint';
+          none.textContent = '没有匹配的标签，换个词试试';
+          box.appendChild(none);
+        }
+        none.hidden = !q || shown > 0;
+      };
+      inp.oninput = () => { state.tcfQ[k] = inp.value; apply(); };
+      // 点搜索框不要把整栏的点击事件带跑，也不让空格翻页
+      inp.onclick = (ev) => ev.stopPropagation();
+      inp.onkeydown = (ev) => ev.stopPropagation();
+      apply();
+    });
+  };
+  bindTagSearch(tcfRoot, 'f');
+  bindTagSearch(pickRoot, 'c');
   tcfPick.querySelectorAll('[data-ft]').forEach(el => el.onclick = () => {
     const v = el.dataset.ft;
     if (state.tcFilterTags.has(v)) state.tcFilterTags.delete(v); else state.tcFilterTags.add(v);
