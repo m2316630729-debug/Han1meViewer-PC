@@ -4045,7 +4045,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 }
 .dl-tile-tagbtn:hover { background: rgba(0,0,0,.85); }
 .dl-tagpop {
-  position: fixed; z-index: 9999; width: 340px; max-height: 460px;
+  position: fixed; z-index: 9999; width: 380px; max-height: 560px;
   display: flex; flex-direction: column;
   background: var(--card, #1c1c22); color: var(--text, #eee);
   border: 1px solid rgba(128,128,128,.35); border-radius: 12px;
@@ -4057,17 +4057,19 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .dl-tagpop-x { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; }
 .dl-tagpop-sub { color: var(--muted, #999); font-size: 12px; margin-bottom: 8px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dl-tagpop-cur { display: flex; flex-wrap: wrap; gap: 5px; min-height: 26px;
+.dl-tagpop-cur { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px;
+  max-height: 104px; overflow-y: auto; flex-shrink: 0; align-content: flex-start;
   padding: 6px; border: 1px dashed rgba(128,128,128,.4); border-radius: 8px; margin-bottom: 8px; }
 .dl-tagpop-search, .dl-tagpop-new, .tc-create input, .tc-ename {
   width: 100%; box-sizing: border-box; padding: 6px 8px; margin-bottom: 6px;
   background: rgba(128,128,128,.1); border: 1px solid rgba(128,128,128,.35);
   border-radius: 6px; color: inherit; font-size: 13px;
 }
-.dl-tagpop-list { flex: 1; overflow: auto; display: flex; flex-wrap: wrap; gap: 5px;
-  align-content: flex-start; min-height: 120px; max-height: 220px; padding: 4px 0; }
+.dl-tagpop-list { flex: 1; overflow: auto; display: flex; flex-wrap: wrap; gap: 6px;
+  align-content: flex-start; min-height: 100px; max-height: 200px; padding: 4px 0; }
 .dl-tagchip { display: inline-block; padding: 3px 9px; border-radius: 12px; cursor: pointer;
-  border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.1); font-size: 12px; }
+  border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.1); font-size: 12px;
+  white-space: nowrap; flex-shrink: 0; line-height: 1.5; }
 .dl-tagchip:hover { border-color: #6cf; }
 .dl-tagchip.on { background: #2a6cff; color: #fff; border-color: #2a6cff; }
 .dl-tagpop-ft { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
