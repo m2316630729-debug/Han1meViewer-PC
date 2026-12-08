@@ -6839,8 +6839,7 @@ def _dl_resume_one(raw: str) -> bool:
 def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None:
     """hersav.me 只认 Chrome 的 TLS 指纹，普通 curl/httpx 会被 RST；分片是 .jpeg 装的 TS。
 
-    流式按序写盘：32 并发取，但只在内存里留还没轮到的分片（最多几十 MB），
-    不把 1.4 GB 全攒进内存。取消时把整批 future 取消掉。
+    按序流式写盘；线程复用会话；每完成一片把片号写进 .idx，崩了能接着下。
     """
     import threading
     import base64
@@ -6872,43 +6871,66 @@ def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None
         raise RuntimeError("hersav 清单里没有分片")
     segs = [urljoin(m3u8, x) for x in names]
     total = len(segs)
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    idx = dest.with_name(dest.name + ".part.idx")
+
+    # 断点：.idx 里记的是「tmp 里已经按序写完多少片」
+    resume = 0
+    if tmp.exists() and idx.exists():
+        try:
+            resume = max(0, min(total, int(idx.read_text("ascii").strip())))
+        except Exception:
+            resume = 0
+    if resume >= total:
+        if tmp.exists():
+            tmp.replace(dest)
+        return
+    if resume == 0 and tmp.exists():
+        tmp.unlink(missing_ok=True)
+
     prog = _progress.get(key)
     if prog is not None:
         prog["frag_total"] = total
-        prog["frag_done"] = 0
+        prog["frag_done"] = resume
 
-    nworker = 32
-    inflight = {}
-    lock = threading.Lock()
-    done = 0
-    next_submit = 0
-    next_write = 0
-    last_error = [None]
+    local = threading.local()
+
+    def get_session():
+        sn = getattr(local, "s", None)
+        if sn is None:
+            sn = _cffi.Session(impersonate="chrome")
+            sn.headers.update(hdrs)
+            local.s = sn
+        return sn
 
     def fetch(i):
         if stopped():
             raise _DlStop("cancelled")
-        ss = _cffi.Session(impersonate="chrome")
-        ss.headers.update(hdrs)
+        sn = get_session()
         last = None
-        for _ in range(3):
+        for _ in range(4):
             if stopped():
                 raise _DlStop("cancelled")
             try:
-                rr = ss.get(segs[i], timeout=45)
+                rr = sn.get(segs[i], timeout=45)
                 rr.raise_for_status()
                 return i, rr.content
             except Exception as e:
                 last = e
         raise RuntimeError(f"hersav 第 {i}/{total} 片下载失败：{last}")
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
+    nworker = 32
+    inflight = {}
+    done = resume
+    next_submit = resume
+    next_write = resume
     ex = ThreadPoolExecutor(max_workers=nworker)
     try:
-        with tmp.open("wb") as fp:
-            # 先填满窗口
-            while next_submit < min(nworker, total):
+        mode = "ab" if resume else "wb"
+        with tmp.open(mode) as fp:
+            while next_submit < min(resume + nworker, total):
                 inflight[next_submit] = ex.submit(fetch, next_submit)
                 next_submit += 1
             while next_write < total:
@@ -6920,18 +6942,20 @@ def _hersav_download(dest: Path, m3u8: str, referer: str, key: str = "") -> None
                 except _DlStop:
                     raise
                 except Exception as e:
-                    last_error[0] = e
                     raise RuntimeError(f"hersav 第 {next_write}/{total} 片失败：{e}")
                 fp.write(data)
+                fp.flush()
                 del data
                 next_write += 1
                 done += 1
+                idx.write_text(str(done), "ascii")
                 if prog is not None:
                     prog["frag_done"] = done
                 if next_submit < total:
                     inflight[next_submit] = ex.submit(fetch, next_submit)
                     next_submit += 1
         tmp.replace(dest)
+        idx.unlink(missing_ok=True)
     finally:
         for f in inflight.values():
             f.cancel()
