@@ -1126,16 +1126,18 @@ html[data-theme="light"] .pl-grip:hover { background:#00000014; }
 .solo-qv { font-size:calc(11px * var(--ui-fs, 1)); padding:2px 7px !important; }
 .solo-qv.on { color:var(--accent) !important; border-color:var(--accent) !important; }
 .solo-qlist { list-style:none; margin:0; padding:6px; display:grid;
-  grid-template-columns:repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap:2px;
+  grid-template-columns:repeat(auto-fill, minmax(min(100%, 560px), 1fr)); gap:2px;
   max-height:clamp(420px, calc(100vh - 300px), 900px); overflow-y:auto; }
-/* 网格：默认视图，一行 2~3 个，缩略图 64px，标题两行 */
+/* 网格：默认视图，一行 1~2 个，缩略图 184px，标题两行 */
 .solo-qv-grid .sq-title { white-space:normal; display:-webkit-box; -webkit-line-clamp:2;
-  -webkit-box-orient:vertical; }
-.solo-qv-grid .sq-item { align-items:flex-start; }
-.solo-qv-grid .sq-thumb { flex:0 0 64px; margin-top:1px; }
+  -webkit-box-orient:vertical; font-size:calc(13.5px * var(--ui-fs, 1)); }
+.solo-qv-grid .sq-item { align-items:flex-start; padding:8px; gap:12px; }
+.solo-qv-grid .sq-thumb { flex:0 0 248px; margin-top:1px; border-radius:6px; }
+.solo-qv-grid .sq-no { flex:0 0 20px; padding-top:3px; }
+.solo-qv-grid .sq-meta { font-size:calc(11.5px * var(--ui-fs, 1)); }
 /* 列表：单列，缩略图放大、标题两行不截断 */
 .solo-qv-rows .solo-qlist { grid-template-columns:1fr; gap:4px; }
-.solo-qv-rows .sq-thumb { flex:0 0 132px; }
+.solo-qv-rows .sq-thumb { flex:0 0 268px; border-radius:6px; }
 .solo-qv-rows .sq-title { white-space:normal; display:-webkit-box; -webkit-line-clamp:2;
   -webkit-box-orient:vertical; font-size:calc(13px * var(--ui-fs, 1)); }
 .solo-qv-rows .sq-meta { font-size:calc(11.5px * var(--ui-fs, 1)); }
@@ -1185,8 +1187,9 @@ html[data-theme="light"] .sq-btn:hover { background:#0000001a; }
 }
 @media (max-width: 760px) {
   .solo-qlist { grid-template-columns:1fr; max-height:min(62vh, 560px); }
-  .sq-thumb { flex:0 0 64px; }
-    .solo-qv-rows .sq-thumb { flex:0 0 108px; }
+  .sq-thumb { flex:0 0 96px; }
+  .solo-qv-grid .sq-thumb { flex:0 0 128px; }
+  .solo-qv-rows .sq-thumb { flex:0 0 140px; }
   }
 .solo-queue { margin-top: 10px; }
 .solo-queue .side-head small { margin-left: auto; font-size:calc(11.5px * var(--ui-fs, 1)); color: var(--muted); }
