@@ -3685,7 +3685,12 @@ async function openDlTagPop(x, btn, afterSave) {
       const r = await api('/api/download-tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path, restore: true }) });
       x.tags = r.tags || orig.slice();
       x.tags_orig = (r.orig || orig).slice();
-      toast('已改回原来的标签'); closeDlTagPop(); if (afterSave) afterSave(); else renderDownloads();
+      // 改回后弹窗留着不动，方便接着再调；只把外面列表刷新一遍
+      sel = (r.tags || orig).slice();
+      orig = (r.orig || orig).slice();
+      b.textContent = '↺ 改回原来'; b.disabled = false; paintAll();
+      toast('已改回原来的标签');
+      if (afterSave) afterSave(); else renderDownloads();
     } catch (e) {
       toast('改回失败：' + e.message, 5000); b.textContent = '↺ 改回原来'; syncRestore();
     }
