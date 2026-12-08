@@ -3771,6 +3771,7 @@ async function renderTagCollPage(allItems) {
       <div class="tc-row"><input id="tcName" placeholder="合集名字（例：我最爱的里番）" maxlength="60" /></div>
       <div class="tc-create-body">
         <div id="tcPick">${pickListHtml('data-v', v => preset.has(v))}</div>
+        <div id="tcPreview" class="tc-preview"></div>
       </div>
       <div class="tc-row"><button class="mini on" id="tcCreate">创建合集</button><span class="hint" id="tcPicked">${preset.size ? `已按勾选视频预选 ${preset.size} 个标签` : '点上面的标签选中，可多选'}</span></div>
     </div>`;
@@ -3782,7 +3783,37 @@ async function renderTagCollPage(allItems) {
     if (picked.has(v)) picked.delete(v); else picked.add(v);
     el.classList.toggle('on', picked.has(v));
     pickedEl.textContent = picked.size ? `已选 ${picked.size} 个标签` : '点上面的标签选中，可多选';
+    drawTcPreview();
   });
+  // 选标签时实时预览：会进这个合集的是哪些视频（点缩略图可直接试播）
+  const prevEl = document.getElementById('tcPreview');
+  function drawTcPreview() {
+    if (!prevEl) return;
+    const want = [...picked];
+    if (!want.length) {
+      prevEl.innerHTML = '<div class="tc-prev-hd">👀 预览 <small>选上标签后，这里列出会进合集的视频</small></div>'
+        + '<div class="hint tc-prev-empty">还没选标签，先点上面的标签</div>';
+      return;
+    }
+    const hits = allItems.filter(x => hasAllTags(x.tags, want));
+    const shown = hits.slice(0, 120);
+    prevEl.innerHTML = `<div class="tc-prev-hd">👀 预览 <b>${hits.length}</b> 个视频会进这个合集`
+      + `<small>（同时含已选 ${want.length} 个标签${hits.length ? '，点缩略图试播' : ''}）</small></div>`
+      + (hits.length
+        ? `<div class="tc-prev-grid">${shown.map(x => `<div class="tc-prev-item" data-path="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
+            <div class="tc-prev-th">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
+            <span>${esc(x.title || x.name || '')}</span>
+          </div>`).join('')}</div>`
+        : '<div class="hint tc-prev-empty">没有视频同时带这些标签，试试少选几个</div>')
+      + (hits.length > shown.length ? `<div class="hint">还有 ${hits.length - shown.length} 个没列出来，创建后到合集里看全部</div>` : '');
+    prevEl.querySelectorAll('.tc-prev-item').forEach(el => el.onclick = () => {
+      const p = el.dataset.path;
+      const it = allItems.find(i => i.path === p);
+      if (!it) return;
+      playLocal(it, { queue: hits, index: hits.findIndex(h => h.path === p), keepOrder: true, autoplay: true });
+    });
+  }
+  drawTcPreview();
   // ===== 标签交集筛选 =====
   const tcfRoot = document.getElementById('tcfFilter');
   const tcfPick = tcfRoot;   // 两栏（官方/非官方）里的标签都在这里绑定
