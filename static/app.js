@@ -3684,6 +3684,10 @@ async function renderTagCollPage(allItems) {
   if (!state.tcFilterTags) state.tcFilterTags = new Set();
   if (!state.tcFilterView) state.tcFilterView = 'tiles';
   if (state.tcFilterShut === undefined) state.tcFilterShut = false;
+  // 两栏标签（官方/非官方）各自的收纳状态，记住到 localStorage
+  const colShut = (k) => { try { return localStorage.getItem(k) === '1'; } catch (e) { return false; } };
+  if (state.tcfColShutOf === undefined) state.tcfColShutOf = colShut('tcfColOf');
+  if (state.tcfColShutEx === undefined) state.tcfColShutEx = colShut('tcfColEx');
   // 标签面板拆成两栏：官方标签 / 视频自带的非官方标签（互不混排）
   const officialPickHtml = (attr, isOn) => {
     const groups = (lib.groups || []).map(g => {
@@ -3716,8 +3720,8 @@ async function renderTagCollPage(allItems) {
   dlSel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => preset.add(t)); });
   // 官方 / 非官方两栏并排，非官方标签不再挤在官方分组下面
   const pickListHtml = (attr, isOn) => `<div class="tc-picks">
-    <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
-    <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
+    <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="收纳 / 展开这一栏">${state.tcfColShutOf ? '▸ 展开' : '▾ 收起'}</button></div><div class="tc-pick">${officialPickHtml(attr, isOn)}</div></div>
+    <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="收纳 / 展开这一栏">${state.tcfColShutEx ? '▸ 展开' : '▾ 收起'}</button></div><div class="tc-pick">${extraPickHtml(attr, isOn)}</div></div>
   </div>`;
   const collHtml = colls.map(c => {
     const items = c.items || [];
@@ -3754,8 +3758,8 @@ async function renderTagCollPage(allItems) {
         <div class="tcf-results" id="tcfResults"></div>
         <div class="tcf-splitter" id="tcfSplitter" title="拖动调节左右栏宽"></div>
         <div class="tcf-tagcols">
-          <div class="tcf-col"><div class="tcf-colhd">🏷 官方标签</div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
-          <div class="tcf-col tcf-col-extra"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col${state.tcfColShutOf ? ' col-shut' : ''}"><div class="tcf-colhd">🏷 官方标签 <button class="tcf-colbtn" data-tcfcol="of" title="收纳 / 展开这一栏">${state.tcfColShutOf ? '▸ 展开' : '▾ 收起'}</button></div><div class="tc-pick tcf-pick">${officialPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
+          <div class="tcf-col tcf-col-extra${state.tcfColShutEx ? ' col-shut' : ''}"><div class="tcf-colhd">📺 非官方标签 <small style="font-weight:400;opacity:.7">（来自下载视频，${extraTags.length} 个）</small> <button class="tcf-colbtn" data-tcfcol="ex" title="收纳 / 展开这一栏">${state.tcfColShutEx ? '▸ 展开' : '▾ 收起'}</button></div><div class="tc-pick tcf-pick">${extraPickHtml('data-ft', v => state.tcFilterTags.has(v))}</div></div>
         </div>
       </div>
     </div>
@@ -3833,6 +3837,19 @@ async function renderTagCollPage(allItems) {
     drawTcf();
   });
   document.getElementById('tcfClear').onclick = () => { state.tcFilterTags.clear(); drawTcf(); };
+  // 官方 / 非官方两栏的收纳按钮：只切换本栏 .tc-pick 的显隐，不重画整个页面
+  document.querySelectorAll('[data-tcfcol]').forEach(b => {
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      const ex = b.dataset.tcfcol === 'ex';
+      const shut = ex ? !state.tcfColShutEx : !state.tcfColShutOf;
+      if (ex) state.tcfColShutEx = shut; else state.tcfColShutOf = shut;
+      try { localStorage.setItem(ex ? 'tcfColEx' : 'tcfColOf', shut ? '1' : '0'); } catch (e) {}
+      const col = b.closest('.tcf-col');
+      col.classList.toggle('col-shut', shut);
+      b.textContent = shut ? '▸ 展开' : '▾ 收起';
+    };
+  });
   document.getElementById('tcfToggle').onclick = (ev) => {
     state.tcFilterShut = !state.tcFilterShut;
     tcfRoot.classList.toggle('shut', state.tcFilterShut);

@@ -4129,6 +4129,10 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   padding-bottom: 4px; border-bottom: 1px solid rgba(128,128,128,.15); }
 .tcf-col-extra .tcf-colhd { color: #e8a33d; }
 .tcf-pick { max-height: 300px; margin: 8px 0 0; }
+.tcf-colbtn { font-size: 11px; padding: 1px 8px; margin-left: 6px; border: 1px solid rgba(128,128,128,.4);
+  background: rgba(128,128,128,.12); color: inherit; border-radius: 6px; cursor: pointer; vertical-align: middle; }
+.tcf-colbtn:hover { border-color: #2a6cff; color: #2a6cff; }
+.tcf-col.col-shut .tc-pick { display: none; }
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 1px solid rgba(128,128,128,.2); padding-right: 10px; }
 .tcf-results { min-height: 80px; max-height: 340px; overflow: auto; margin-top: 8px; padding-right: 6px; }
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
