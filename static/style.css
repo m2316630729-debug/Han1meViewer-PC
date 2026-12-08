@@ -4119,7 +4119,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tcf-filter.shut .tcf-body { display: none; }
 .tcf-splitter { cursor: col-resize; align-self: stretch; min-height: 120px; position: relative;
   background: rgba(128,128,128,.18); border-radius: 5px; margin: 8px 2px 0; transition: background .15s; }
-.tcf-splitter::before { content: ''; position: absolute; left: -9px; right: -9px; top: 0; bottom: 0; }
+.tcf-splitter::before { content: ''; position: absolute; left: -16px; right: -16px; top: 0; bottom: 0; }
 /* 拖柄本体窄、热区宽：视觉 10px，实际按 28px 宽响应，细条也好按 */
 .tcf-splitter:hover, .tcf-splitter.drag { background: #2a6cff; }
 .tcf-splitter::after { content: '⋮'; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);

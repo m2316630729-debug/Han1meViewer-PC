@@ -3872,11 +3872,17 @@ async function renderTagCollPage(allItems) {
     applyRatio();
     splitter.onpointerdown = ev => {
       ev.preventDefault();
-      splitter.setPointerCapture(ev.pointerId);
+      try { splitter.setPointerCapture(ev.pointerId); } catch (e) {}   // 合成事件 / 指针已释放时静默跳过
       splitter.classList.add('drag');
+      // 灵敏度：指针位移直接映射成栏宽变化，不再被「比例 = 位移/总宽」稀释；
+      // 再按 1.6 倍放大，轻轻一拖就能拉开明显距离。
       const rect = body.getBoundingClientRect();
+      let r0 = 0.48;
+      try { r0 = parseFloat(localStorage.getItem('tcfSplit') || '0.48') || 0.48; } catch (e) {}
+      r0 = Math.max(0.2, Math.min(0.8, r0));
+      const x0 = ev.clientX;
       const move = e => {
-        let r = (e.clientX - rect.left) / rect.width;
+        let r = r0 + (e.clientX - x0) / rect.width * 1.6;
         r = Math.max(0.2, Math.min(0.8, r));
         body.style.gridTemplateColumns = `${(r * 100).toFixed(2)}% 10px ${((1 - r) * 100 - 2).toFixed(2)}%`;
       };
@@ -3884,7 +3890,7 @@ async function renderTagCollPage(allItems) {
         splitter.classList.remove('drag');
         splitter.onpointermove = null; splitter.onpointerup = null; splitter.onpointercancel = null;
         const rect2 = body.getBoundingClientRect();
-        let r = (e.clientX - rect2.left) / rect2.width;
+        let r = r0 + (e.clientX - x0) / rect2.width * 1.6;
         r = Math.max(0.2, Math.min(0.8, r));
         try { localStorage.setItem('tcfSplit', String(r)); } catch (err) {}
       };
