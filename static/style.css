@@ -4045,7 +4045,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 }
 .dl-tile-tagbtn:hover { background: rgba(0,0,0,.85); }
 .dl-tagpop {
-  position: fixed; z-index: 9999; width: 380px; max-height: 560px;
+  position: fixed; z-index: 9999; width: min(380px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 16px));
   display: flex; flex-direction: column;
   background: var(--card, #1c1c22); color: var(--text, #eee);
   border: 1px solid rgba(128,128,128,.35); border-radius: 12px;

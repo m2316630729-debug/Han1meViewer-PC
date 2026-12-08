@@ -3547,10 +3547,6 @@ async function openDlTagPop(x, btn, afterSave) {
     <div class="dl-tagpop-ft"><input class="dl-tagpop-new" placeholder="自定义标签名" /><button class="mini" data-act="newtag">＋</button><button class="mini on" data-act="save">保存</button></div>`;
   document.body.appendChild(pop);
   _dlTagPop = pop;
-  const r = btn.getBoundingClientRect();
-  const pw = 340, ph = 460;
-  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8)) + 'px';
-  pop.style.top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - ph - 8)) + 'px';
   const curEl = pop.querySelector('.dl-tagpop-cur');
   const listEl = pop.querySelector('.dl-tagpop-list');
   const drawCur = () => {
@@ -3589,9 +3585,23 @@ async function openDlTagPop(x, btn, afterSave) {
     } catch (e) { toast('保存失败：' + e.message, 5000); b.disabled = false; b.textContent = '保存'; }
   };
   drawCur(); drawList();
+  // 内容填完后再量尺寸定位（量早了高度偏小、弹框会溢出画面外）
+  const r = btn.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  const gap = 6, edge = 8;
+  // 横向：优先贴按钮左边，右边放不下就往左挪，最后夹回视口
+  let left = r.left;
+  if (left + pw > window.innerWidth - edge) left = window.innerWidth - pw - edge;
+  left = Math.max(edge, Math.min(left, window.innerWidth - pw - edge));
+  // 纵向：下方空间够就放下面，不够就翻到按钮上方，再夹回视口
+  let top = r.bottom + gap;
+  if (top + ph > window.innerHeight - edge && r.top - gap - ph >= edge) top = r.top - gap - ph;
+  top = Math.max(edge, Math.min(top, Math.max(edge, window.innerHeight - ph - edge)));
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
 }
 document.addEventListener('click', (ev) => {
-  if (_dlTagPop && !_dlTagPop.contains(ev.target) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn')) closeDlTagPop();
+  if (_dlTagPop && !_dlTagPop.contains(ev.target) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn, [data-act="tags"]')) closeDlTagPop();
 }, true);
 
 async function renderTagCollPage(allItems) {
