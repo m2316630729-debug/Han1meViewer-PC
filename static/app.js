@@ -1978,8 +1978,8 @@ const SOLO_SORTS = [
 // 三档就够：网格「一行两三个」、列表「一行一条大缩略图」、紧凑「不带图一行一条」。
 // 之前的「大图」和列表几乎一样（都是整行一条，只差 20px 缩略图宽），删掉。
 const SOLO_VIEWS = [
-  ['grid', '▦ 网格'],
   ['rows', '☰ 列表'],
+  ['grid', '▦ 网格'],
   ['compact', '≡ 紧凑'],
 ];
 function soloViewMode() {
