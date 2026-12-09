@@ -3995,33 +3995,29 @@ async function renderTagCollPage(allItems) {
         <button class="mini on" id="tcfSelMake" title="用勾选的视频新建一个本地合集"${selN ? '' : ' disabled'}>＋ 用勾选建合集</button>
       </span>
       <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button></div>`;
-    // 手工挑视频时按「这个视频属于哪个合集」分组摆出来，点合集名就能整组勾上／取消
-    const collOf = new Map();           // path -> [合集名...]
-    const collsHave = [];               // {id,name,items[]}（只算当前列出来的视频）
-    if (manual) {
-      (colls || []).forEach(cl => {
-        const items = cl.items || [];
-        items.forEach(it => {
-          const a = collOf.get(it.path) || [];
-          if (!a.includes(cl.name)) a.push(cl.name);
-          collOf.set(it.path, a);
-        });
-        const mem = new Set(items.map(it => it.path));
-        const hit = shown.filter(x => mem.has(x.path));
-        if (hit.length) collsHave.push({ id: cl.id, name: cl.name, items: hit });
-      });
-    }
+    // 手工挑视频时按「这个视频本来属于哪个合集」分组 —— 用下载页那套 类型|||文件夹 当合集，
+    // 不是手工建过的标签合集（那个可能是空的）。点合集名能整组勾上／取消
+    const tagCollOf = new Map();        // path -> [标签合集名...]，只在视频确实进了手工合集时才有
+    (colls || []).forEach(cl => (cl.items || []).forEach(it => {
+      const a = tagCollOf.get(it.path) || [];
+      if (!a.includes(cl.name)) a.push(cl.name);
+      tagCollOf.set(it.path, a);
+    }));
     let groups = null;
     if (manual) {
-      groups = collsHave.slice();
-      const taken = new Set();
-      groups.forEach(g => g.items.forEach(x => taken.add(x.path)));
-      const rest = shown.filter(x => !taken.has(x.path));
-      if (rest.length) groups.push({ id: '', name: '没归进任何合集', items: rest });
+      const map = new Map();            // gkey -> items[]
+      shown.forEach(x => {
+        const k = gkey(x);
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push(x);
+      });
+      groups = [...map.entries()]
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+        .map(([k, items]) => ({ id: k, name: gGenre(k) + ' · ' + gFolder(k), genre: gGenre(k), folder: gFolder(k), items }));
     }
     const tileOf = x => {
       const on = sel.has(x.path);
-      const multi = (collOf.get(x.path) || []);
+      const multi = (tagCollOf.get(x.path) || []);
       return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
          <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
          ${multi.length > 1 ? `<i class="tcf-multi" title="也在别的合集里：${esc(multi.join(' / '))}">🗂</i>` : ''}
@@ -4030,9 +4026,8 @@ async function renderTagCollPage(allItems) {
        </div>`;
     };
     const gbar = groups
-      ? `<div class="tcf-gbar"><span class="hint">按合集分组：</span>${collsHave.length
-          ? collsHave.map(g => `<button class="mini" data-csel="${esc(g.id)}" title="把这个合集的 ${g.items.length} 个视频一起勾上／取消">🗂 ${esc(g.name)} ${g.items.length}</button>`).join('')
-          : '<span class="hint">这里还没有建过合集</span>'}</div>`
+      ? `<div class="tcf-gbar"><span class="hint">按它本来属于的 ${groups.length} 个合集分组：</span>${groups
+          .map(g => `<button class="mini" data-csel="${esc(g.id)}" title="${esc(g.name)} · 把这个合集的 ${g.items.length} 个视频一起勾上／取消">🗂 ${esc(g.folder)} ${g.items.length}</button>`).join('')}</div>`
       : '';
     const body = groups
       ? gbar + groups.map(g => `<div class="tcf-gsec">
