@@ -13,8 +13,8 @@ Windows 桌面端客户端：本地 FastAPI 服务 + 内嵌 WebView2 原生窗�
 
 | 文件 | 大小 | 什么时候下它 |
 | --- | --- | --- |
-| `Han1meViewer-PC-portable.zip` | 约 190 MB | **第一次用，下这个。** 自带 Python 运行时和 ffmpeg / ffprobe / yt-dlp，解压就能跑 |
-| `Han1meViewer-PC-update.zip` | 约 1.4 MB | 已经在用旧版，只想换程序文件 |
+| `Han1meViewer-PC-v354-portable.zip` | 约 190 MB | **第一次用，下这个。** 自带 Python 运行时和 ffmpeg / ffprobe / yt-dlp，解压就能跑 |
+| `Han1meViewer-PC-v354-update.zip` | 约 1.4 MB | 已经在用旧版，只想换程序文件 |
 
 **四步打开：**
 
@@ -28,7 +28,7 @@ Windows 桌面端客户端：本地 FastAPI 服务 + 内嵌 WebView2 原生窗�
 （装了 Edge 就有）；万一没有会自动退回 Edge 无边框窗口，再没有就用默认浏览器
 打开本机地址 `http://127.0.0.1:8788/`。系统要求 Windows 10 / 11 64 位。
 
-**以后更新**：把新的 `Han1meViewer-PC-update.zip` 放进程序目录（不用改名，
+**以后更新**：把新的 `Han1meViewer-PC-v354-update.zip` 放进程序目录（不用改名，
 浏览器另存成 `Han1meViewer-PC-update (1).zip` 也能认出），双击 `更新PC版.cmd`——
 白名单只覆盖 `app.py` / `static\` / `README-PC.md` / `使用说明.txt` / `update-pc.ps1`，
 先备份到 `备份\<旧版本>-<时间>\`，新 `app.py` 语法过不去就整份回退，

@@ -1,9 +1,9 @@
-﻿# 覆盖式更新：只换程序文件（app.py / static / tools / README / 使用说明），
+# 覆盖式更新：只换程序文件（app.py / static / tools / README / 使用说明），
 # data\ 一个字节都不动 —— 下载、收藏、历史、清单、cookie、设置全留着。
 #
 # 用法：
 #   1. 把更新包放到本目录，认这几种：
-#      Han1meViewer-PC-update.zip（GitHub Release 下下来的就是这个名）
+#      Han1meViewer-PC-v354-update.zip（GitHub Release 下下来的就是这个名）
 #      更新包.zip / Han1meViewer-PC-更新包.zip / 任何名字里带 update 的 zip
 #      或者解压出来的「更新包」文件夹
 #   2. 双击「更新PC版.cmd」
@@ -42,13 +42,21 @@ function Get-Ver($file) {
 if (-not $Pack) {
   $tries = @(
     '更新包.zip',
-    'Han1meViewer-PC-update.zip',
+    'Han1meViewer-PC-v354-update.zip',
     'Han1meViewer-PC-更新包.zip',
     '更新包'
   )
   foreach ($n in $tries) {
     $p = Join-Path $root $n
     if (Test-Path -LiteralPath $p) { $Pack = $p; break }
+  }
+  # 包名带版本号（Han1meViewer-PC-v354-update.zip），所以先按通配找最新那个，
+  # 换版本也不用再改这个脚本。
+  if (-not $Pack) {
+    $hit = Get-ChildItem -LiteralPath $root -Filter 'Han1meViewer-PC-*-update.zip' -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending |
+      Select-Object -First 1
+    if ($hit) { $Pack = $hit.FullName }
   }
   if (-not $Pack) {
     $hit = Get-ChildItem -LiteralPath $root -Filter '*.zip' -File -ErrorAction SilentlyContinue |
@@ -59,7 +67,7 @@ if (-not $Pack) {
   }
 }
 if (-not $Pack -or -not (Test-Path -LiteralPath $Pack)) {
-  Say '没找到更新包：把 Han1meViewer-PC-update.zip 放到这个目录里，再双击一次。'
+  Say '没找到更新包：把 Han1meViewer-PC-v354-update.zip 放到这个目录里，再双击一次。'
   Say '（也认 更新包.zip 和 解压出来的「更新包」文件夹）'
   exit 1
 }
