@@ -3532,7 +3532,23 @@ async function refreshDlDyn() {
   // written 按 MB 粒度进签名：分块池下载时 pct 老长时间不动，字节变了也要让队列区动起来
   const sig = JSON.stringify(items.map(x => [x.path, x.status, x.exists,
     Math.round((x.written || 0) / 1048576), x.pct, x.frag || 0]));
-  if (sig !== dlSig) { dlSig = sig; renderDownloads(); return; }
+  if (sig !== dlSig) {
+    dlSig = sig;
+    // 标签合集这一页跟下载进度没关系：以前有任务在跑就每 1.2 秒整页重画一次，
+    // 分组条的横向滚动、正在填的合集名、刚展开的面板全被冲掉。这里只改页签上的数字
+    if (state.dlPage === 'tagcoll') {
+      const busyOf2 = x => typeof x.status === 'string'
+        && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused');
+      const dEl = document.querySelector('[data-dlpage="done"] small');
+      const bEl = document.querySelector('[data-dlpage="busy"] small');
+      if (dEl) dEl.textContent = items.filter(x => x.status === 'done').length;
+      if (bEl) bEl.textContent = items.filter(busyOf2).length;
+      await refreshDlQueue(d);
+      return;
+    }
+    renderDownloads();
+    return;
+  }
   dlSig = sig;
   await refreshDlQueue(d);
   // 卡片上的进度条 / 百分比就地更新
@@ -4066,7 +4082,12 @@ async function renderTagCollPage(allItems) {
           <button class="mini" id="tcfMkNo">取消</button>
           <span class="hint" id="tcfMkTip">名字起好点「创建合集」</span></div>
       </div>` : '';
+    // 重画会把节点全换掉，横向滚到哪、纵向滚到哪都得自己记住再还回去
+    const keepGSL = (() => { const g = document.querySelector('.tcf-gbar'); return g ? g.scrollLeft : 0; })();
+    const keepTop = tcfResults.scrollTop;
     tcfResults.innerHTML = switcher + mkHtml + body + moreHint;
+    if (keepGSL) { const g = document.querySelector('.tcf-gbar'); if (g) g.scrollLeft = keepGSL; }
+    if (keepTop) tcfResults.scrollTop = keepTop;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
