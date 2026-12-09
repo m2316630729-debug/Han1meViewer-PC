@@ -6340,7 +6340,9 @@ async function loadSource(url) {
 //    （播放器与右侧栏的配比），下缘横条 = 只改高度。三块区域各存一份 localStorage。
 const PL_KEYS = { watch: 'plLayout', solo: 'plLayoutSolo', cs: 'plLayoutCs' };
 const PL_DEF = { side: 396, h: 0 };        // side=右侧栏宽 px（396 是原来的写死值）；h=0 表示跟 16:9
-const PL_SIDE_MIN = 200, PL_SIDE_MAX = 760;
+// 右栏上限跟着窗口算（给播放器留 320px 就够），不再写死 760 —— 以前
+// 向左拖想把右栏拉宽，到 760 就被夹死，1600 宽的屏也只能用一半。
+const PL_SIDE_MIN = 200, PL_SIDE_MAX = 1600;
 const PL_H_MIN = 150, PL_H_MAX = 2000;
 
 let plPlacer = null;                        // 窗口尺寸变了要重摆拖柄
@@ -6487,7 +6489,8 @@ function bindPlGrips(stage) {
     const baseH = st0.height / z;
     const wrapW = info.wrap.getBoundingClientRect().width / z;
     const hasSide = !!info.sideSel && !(info.shutCls && info.wrap.classList.contains(info.shutCls));
-    const sideMax = Math.max(PL_SIDE_MIN, Math.min(PL_SIDE_MAX, wrapW - 320));
+    // 跟 plFitSide 用同一条边界（给播放器留 340px），别让拖柄的夹取值和显示值差一截
+    const sideMax = Math.max(PL_SIDE_MIN, Math.min(PL_SIDE_MAX, wrapW - 340));
     let side = cfg.side > 0 ? cfg.side : PL_DEF.side;
     const side0 = side;
     let h = cfg.h > 0 ? cfg.h : baseH;
