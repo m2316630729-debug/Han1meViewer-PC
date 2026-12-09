@@ -4269,6 +4269,17 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-selbar button[disabled] { opacity: .45; cursor: default; }
 .tcf-selbar .mini { padding: 2px 7px; font-size: 11px; }
 /* 用勾选建合集的浮层：贴在工具条下面，不遮住结果 */
+.tcf-gbar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 6px 0 4px; }
+.tcf-gbar .mini { padding: 2px 8px; font-size: 11.5px; }
+.tcf-gsec { margin: 10px 0 0; }
+.tcf-gsec:first-of-type { margin-top: 4px; }
+.tcf-ghd { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+.tcf-ghd .mini { padding: 2px 8px; font-size: 12px; font-weight: 600; }
+.tcf-gnm { font-size: 12.5px; font-weight: 600; opacity: .82; }
+.tcf-ghd .hint { font-size: 11.5px; opacity: .65; }
+.tcf-multi { position: absolute; top: 4px; right: 4px; z-index: 3; font-style: normal;
+  font-size: 11px; line-height: 1; opacity: .8; text-shadow: 0 1px 2px rgba(0,0,0,.65); }
+.tcf-tile .tcf-multi { pointer-events: none; }
 .tcf-mk { border: 1px solid #2a6cff; border-radius: 10px; padding: 10px 12px; margin: 0 0 10px;
   background: rgba(42,108,255,.08); display: flex; flex-direction: column; gap: 8px; }
 .tcf-mk-hd { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }

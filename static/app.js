@@ -3995,16 +3995,57 @@ async function renderTagCollPage(allItems) {
         <button class="mini on" id="tcfSelMake" title="用勾选的视频新建一个本地合集"${selN ? '' : ' disabled'}>＋ 用勾选建合集</button>
       </span>
       <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button></div>`;
-    const body = viewTiles
-      ? `<div class="tcf-tiles">${shown.map(x => {
-          const on = sel.has(x.path);
-          return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
-             <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
-             <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
-             <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
-           </div>`;
-        }).join('')}</div>`
-      : `<div class="tcf-list">${shown.map(x => tcfRowHtml(x, sel)).join('')}</div>`;
+    // 手工挑视频时按「这个视频属于哪个合集」分组摆出来，点合集名就能整组勾上／取消
+    const collOf = new Map();           // path -> [合集名...]
+    const collsHave = [];               // {id,name,items[]}（只算当前列出来的视频）
+    if (manual) {
+      (colls || []).forEach(cl => {
+        const items = cl.items || [];
+        items.forEach(it => {
+          const a = collOf.get(it.path) || [];
+          if (!a.includes(cl.name)) a.push(cl.name);
+          collOf.set(it.path, a);
+        });
+        const mem = new Set(items.map(it => it.path));
+        const hit = shown.filter(x => mem.has(x.path));
+        if (hit.length) collsHave.push({ id: cl.id, name: cl.name, items: hit });
+      });
+    }
+    let groups = null;
+    if (manual) {
+      groups = collsHave.slice();
+      const taken = new Set();
+      groups.forEach(g => g.items.forEach(x => taken.add(x.path)));
+      const rest = shown.filter(x => !taken.has(x.path));
+      if (rest.length) groups.push({ id: '', name: '没归进任何合集', items: rest });
+    }
+    const tileOf = x => {
+      const on = sel.has(x.path);
+      const multi = (collOf.get(x.path) || []);
+      return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
+         <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
+         ${multi.length > 1 ? `<i class="tcf-multi" title="也在别的合集里：${esc(multi.join(' / '))}">🗂</i>` : ''}
+         <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
+         <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
+       </div>`;
+    };
+    const gbar = groups
+      ? `<div class="tcf-gbar"><span class="hint">按合集分组：</span>${collsHave.length
+          ? collsHave.map(g => `<button class="mini" data-csel="${esc(g.id)}" title="把这个合集的 ${g.items.length} 个视频一起勾上／取消">🗂 ${esc(g.name)} ${g.items.length}</button>`).join('')
+          : '<span class="hint">这里还没有建过合集</span>'}</div>`
+      : '';
+    const body = groups
+      ? gbar + groups.map(g => `<div class="tcf-gsec">
+          <div class="tcf-ghd">${g.id
+            ? `<button class="mini" data-csel="${esc(g.id)}" title="整组勾上／取消">🗂 ${esc(g.name)}</button>`
+            : `<span class="tcf-gnm">${esc(g.name)}</span>`}<span class="hint">${g.items.length} 个</span></div>
+          ${viewTiles
+            ? `<div class="tcf-tiles">${g.items.map(tileOf).join('')}</div>`
+            : `<div class="tcf-list">${g.items.map(x => tcfRowHtml(x, sel)).join('')}</div>`}
+        </div>`).join('')
+      : (viewTiles
+        ? `<div class="tcf-tiles">${shown.map(tileOf).join('')}</div>`
+        : `<div class="tcf-list">${shown.map(x => tcfRowHtml(x, sel)).join('')}</div>`);
     const moreHint = pool.length > shown.length
       ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，用右边的标签缩一下范围</div>`
       : '';
@@ -4033,6 +4074,16 @@ async function renderTagCollPage(allItems) {
     tcfResults.innerHTML = switcher + mkHtml + body + moreHint;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
+    });
+    // 点合集（分组标题或顶部那排按钮）：整组勾上；已经全勾了就整组取消
+    tcfResults.querySelectorAll('[data-csel]').forEach(b => b.onclick = (ev) => {
+      ev.stopPropagation();
+      const g = (groups || []).find(x => x.id === b.dataset.csel);
+      if (!g) return;
+      const paths = g.items.map(x => x.path);
+      const allOn = paths.every(p => sel.has(p));
+      paths.forEach(p => { if (allOn) sel.delete(p); else sel.add(p); });
+      paintSel();
     });
     const playable = shown.filter(x => x.exists);
     // 勾选状态只改这一小块 DOM，不整页重画（不然滚动位置会跳回顶部）
