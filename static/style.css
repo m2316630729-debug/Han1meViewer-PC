@@ -1068,12 +1068,16 @@ html[data-theme="light"] .dl-tile-vsw button.on { background: var(--accent); bor
 .watch-main { min-width:0; position:relative; }
 .watch-main, .stage-wrap { position:relative; }
 .pl-grip { position:absolute; z-index:9; opacity:0; transition:opacity .18s; touch-action:none; border-radius:3px; user-select:none; -webkit-user-select:none; }
-.pl-grip-both { width:22px; height:22px; cursor:nwse-resize; }
+.pl-grip-both { width:22px; height:22px; cursor:nwse-resize; z-index:11; }
 .pl-grip-both::before { content:""; position:absolute; right:3px; bottom:3px; width:9px; height:9px; border-right:2px solid #ffffffb0; border-bottom:2px solid #ffffffb0; border-bottom-right-radius:3px; }
-.pl-grip-width { width:9px; height:68px; cursor:ew-resize; }
-.pl-grip-width::before { content:""; position:absolute; left:3px; top:4px; bottom:4px; width:3px; border-radius:2px; background:#ffffff8a; }
-.pl-grip-height { width:68px; height:9px; cursor:ns-resize; }
-.pl-grip-height::before { content:""; position:absolute; top:3px; left:4px; right:4px; height:3px; border-radius:2px; background:#ffffff8a; }
+/* 整条右边框都能左右拖、整条底边框都能上下拖（高度/宽度由 place() 贴着 stage 写）。
+   白线只留中间一小段当视觉提示，热区是整条边。 */
+.pl-grip-width { width:10px; cursor:ew-resize; }
+.pl-grip-width::before { content:""; position:absolute; left:3px; top:50%; transform:translateY(-50%);
+  height:60px; width:3px; border-radius:2px; background:#ffffff8a; }
+.pl-grip-height { height:10px; cursor:ns-resize; }
+.pl-grip-height::before { content:""; position:absolute; top:3px; left:50%; transform:translateX(-50%);
+  width:60px; height:3px; border-radius:2px; background:#ffffff8a; }
 .watch-main:hover .pl-grip, .stage-wrap:hover .pl-grip, .watch-solo:hover .pl-grip { opacity:.45; }
 .pl-grip:hover { opacity:1 !important; background:#ffffff1a; }
 .watch-main.pl-show .pl-grip, .stage-wrap.pl-show .pl-grip { opacity:.55; }

@@ -6456,9 +6456,18 @@ function bindPlGrips(stage) {
     };
     grips.forEach(g => {
       const k = g.dataset.pl;
-      if (k === 'both') put(g, ox + ow - 11, oy + oh - 11, 11, 11);
-      else if (k === 'width') put(g, ox + ow - 4, oy + oh / 2 - 34, 4, 34);
-      else put(g, ox + ow / 2 - 34, oy + oh - 4, 34, 4);
+      if (k === 'both') {
+        put(g, ox + ow - 11, oy + oh - 11, 11, 11);
+        g.style.width = ''; g.style.height = '';
+      } else if (k === 'width') {
+        // 整条右边框：高度铺满 stage，中心贴右缘（::before 白线只画中间一小段）
+        g.style.height = Math.max(10, oh) + 'px';
+        put(g, ox + ow - 5, oy, 5, 5);
+      } else {
+        // 整条底边框：宽度铺满 stage，中心贴底缘
+        g.style.width = Math.max(10, ow) + 'px';
+        put(g, ox, oy + oh - 5, 5, 5);
+      }
     });
   };
   plPlacer = place;
