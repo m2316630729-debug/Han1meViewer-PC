@@ -2171,11 +2171,8 @@ function playLocal(x, opts) {
       </div>
       <div class="desc-panel solo-meta"><div class="desc-text" id="soloMeta">读取视频参数…</div></div>
     </div>
-    ${q ? '<div id="soloQhost"></div>' : ''}
+    <div id="soloQhost"></div>
   </div>`;
-  // 侧栏高度跟播放器绑定（拖柄 / 窗口缩放都会实时同步）
-  soloBindSideHeight(document.getElementById('soloWrap').querySelector('.stage'),
-                     document.getElementById('soloWrap').querySelector('.solo-side'));
   const st = bindStage({ title: x.title || x.name, sources: srcs }, q ? {
     onPrev: () => {
       const at = q.findIndex(it => it && it.path === x.path);
@@ -3954,41 +3951,52 @@ async function renderTagCollPage(allItems) {
     const wanted = [...state.tcFilterTags];
     // 结果栏里可以自由勾选想要的视频（全选/清空/点一下切换都行），勾中的能直接建成合集
     if (!state.tcfSel) state.tcfSel = new Set();
+    if (state.tcfPoolAll === undefined) state.tcfPoolAll = false;
     const sel = state.tcfSel;
     // 同步 chip 选中态
     tcfPick.querySelectorAll('[data-ft]').forEach(el => el.classList.toggle('on', state.tcFilterTags.has(el.dataset.ft)));
     const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
-    tcfCount.textContent = wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签';
-    tcfResults.classList.toggle('empty', !wanted.length);
-    if (!wanted.length) {
+    // 「＋ 手工挑视频」：一个标签都不选也能把全部下载列出来勾，建的就是纯手选合集
+    const manual = state.tcfPoolAll === true;
+    const pool = manual ? allItems : hits;
+    const shown = pool.length > 300 ? pool.slice(0, 300) : pool;
+    tcfCount.textContent = manual
+      ? `手工挑视频 · 全部下载 ${allItems.length} 个`
+      : (wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签');
+    // 勾选只保留还在池子里的；标签一改，看不见的视频不会偷偷跟着进合集
+    const livePaths = new Set(pool.map(x => x.path));
+    [...sel].forEach(p => { if (!livePaths.has(p)) sel.delete(p); });
+    if (!wanted.length && !manual) {
+      tcfResults.classList.add('empty');
       tcfResults.innerHTML = `<div class="tcf-empty-ico">🏷️</div>
-        <div class="tcf-empty-tx">点右边的标签，可多选<br/>列出的视频会<b>同时含有</b>所有选中的标签</div>`;
+        <div class="tcf-empty-tx">点右边的标签，可多选<br/>列出的视频会<b>同时含有</b>所有选中的标签</div>
+        <div class="tcf-manbar"><button class="mini on" id="tcfPoolAll" title="不按标签，直接把全部下载列出来，自由勾选想进合集的视频">＋ 手工挑视频</button></div>`;
+      const pb0 = document.getElementById('tcfPoolAll');
+      if (pb0) pb0.onclick = (ev) => { ev.stopPropagation(); state.tcfPoolAll = true; drawTcf(); };
       return;
     }
     const viewTiles = state.tcFilterView === 'tiles';
-    tcfResults.classList.toggle('empty', !hits.length);
-    if (!hits.length) {
+    tcfResults.classList.toggle('empty', !shown.length);
+    if (!shown.length) {
       tcfResults.innerHTML = `<div class="tcf-empty-ico">🔍</div>
-        <div class="tcf-empty-tx">没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看</div>`;
+        <div class="tcf-empty-tx">${manual ? '下载库里还没有能挑的视频' : `没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看`}</div>`;
       return;
     }
-    // 勾选只保留还在结果里的，标签一改不会带着已经看不见的视频跑
-    const hitsPaths = new Set(hits.map(x => x.path));
-    [...sel].forEach(p => { if (!hitsPaths.has(p)) sel.delete(p); });
     const selN = sel.size;
     const switcher = `<div class="tcf-viewsw dl-viewsw">
       <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
       <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>
       <span class="tcf-selbar">
+        <button class="mini${manual ? ' on' : ''}" id="tcfPoolAll" title="${manual ? '回到只列标签命中的视频' : '不按标签，把全部下载列出来自由勾'}">${manual ? '◀ 只看命中' : '＋ 手工挑视频'}</button>
         <button class="mini" id="tcfSelAll" title="把结果里的视频全勾上">☑ 全选</button>
         <button class="mini" id="tcfSelInv" title="已选的取消、没选的勾上">⇄ 反选</button>
         <button class="mini" id="tcfSelNone" title="全部取消勾选"${selN ? '' : ' disabled'}>✕ 清空勾选</button>
         <span class="hint" id="tcfSelCnt">${selN ? `已选 <b>${selN}</b> 个` : '可自由勾选想选的视频'}</span>
         <button class="mini on" id="tcfSelMake" title="用勾选的视频新建一个本地合集"${selN ? '' : ' disabled'}>＋ 用勾选建合集</button>
       </span>
-      <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放筛出的全部视频">▶ 播放全部（${hits.filter(x => x.exists).length}）</button></div>`;
+      <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button></div>`;
     const body = viewTiles
-      ? `<div class="tcf-tiles">${hits.map(x => {
+      ? `<div class="tcf-tiles">${shown.map(x => {
           const on = sel.has(x.path);
           return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
              <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
@@ -3996,12 +4004,15 @@ async function renderTagCollPage(allItems) {
              <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
            </div>`;
         }).join('')}</div>`
-      : `<div class="tcf-list">${hits.map(x => tcfRowHtml(x, sel)).join('')}</div>`;
-    tcfResults.innerHTML = switcher + body;
+      : `<div class="tcf-list">${shown.map(x => tcfRowHtml(x, sel)).join('')}</div>`;
+    const moreHint = pool.length > shown.length
+      ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，用右边的标签缩一下范围</div>`
+      : '';
+    tcfResults.innerHTML = switcher + body + moreHint;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
-    const playable = hits.filter(x => x.exists);
+    const playable = shown.filter(x => x.exists);
     // 勾选状态只改这一小块 DOM，不整页重画（不然滚动位置会跳回顶部）
     const paintSel = () => {
       tcfResults.querySelectorAll('[data-sel]').forEach(b => {
@@ -4026,11 +4037,12 @@ async function renderTagCollPage(allItems) {
       b.onmousedown = ev => ev.stopPropagation();
     });
     const bindMini = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
-    bindMini('tcfSelAll', (ev) => { ev.stopPropagation(); hits.forEach(x => sel.add(x.path)); paintSel(); });
+    bindMini('tcfPoolAll', (ev) => { ev.stopPropagation(); state.tcfPoolAll = !manual; drawTcf(); });
+    bindMini('tcfSelAll', (ev) => { ev.stopPropagation(); shown.forEach(x => sel.add(x.path)); paintSel(); });
     bindMini('tcfSelInv', (ev) => {
       ev.stopPropagation();
       const cur = new Set(sel);
-      hits.forEach(x => { if (cur.has(x.path)) sel.delete(x.path); else sel.add(x.path); });
+      shown.forEach(x => { if (cur.has(x.path)) sel.delete(x.path); else sel.add(x.path); });
       paintSel();
     });
     bindMini('tcfSelNone', (ev) => { ev.stopPropagation(); sel.clear(); paintSel(); });
@@ -4092,19 +4104,19 @@ async function renderTagCollPage(allItems) {
     });
     const playAllBtn = document.getElementById('tcfPlayAll');
     if (playAllBtn) playAllBtn.onclick = () => {
-      if (!playable.length) { toast('筛出的视频都不在磁盘上了'); return; }
+      if (!playable.length) { toast('这里的视频都不在磁盘上了'); return; }
       if (typeof playLocal === 'function') playLocal(playable[0], { queue: playable, index: 0, keepOrder: true, autoplay: true });
     };
     tcfResults.querySelectorAll('[data-file]').forEach(el => {
-      const it = hits.find(x => x.path === el.dataset.file);
+      const it = shown.find(x => x.path === el.dataset.file);
       if (!it) return;
       const playFromResult = () => {
-      const at = hits.findIndex(h => h.path === it.path);
-      // 把筛选出的整组按屏幕顺序传给播放器，可点清单 / 上一集下一集 / 播完自动接
-      if (typeof playLocal === 'function') playLocal(it, { queue: hits, index: at, keepOrder: true, autoplay: true });
-    };
-    el.onclick = playFromResult;
-    el.ondblclick = playFromResult;
+        const at = shown.findIndex(h => h.path === it.path);
+        // 把这一屏按顺序传给播放器，可点清单 / 上一集下一集 / 播完自动接
+        if (typeof playLocal === 'function') playLocal(it, { queue: shown, index: at, keepOrder: true, autoplay: true });
+      };
+      el.onclick = playFromResult;
+      el.ondblclick = playFromResult;
       const tagBtn = el.querySelector('.tcf-tagbtn');
       if (tagBtn) tagBtn.onclick = (ev) => { ev.stopPropagation(); openDlTagPop(it, tagBtn); };
     });
@@ -5822,10 +5834,15 @@ async function openVideo(code, opts) {
     const cover = v.cover ? imgSrc(v.cover) : '';
     const src0 = (v.sources && v.sources[0]) || null;
     const qOpts = (v.sources || []).map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`).join('');
+    // 结构：第 1 行 = 播放器 + 右侧「播放清单」（清单高度跟播放器齐平，自己内部滚，
+    // 谁也不 sticky —— 下滑页面时两者一起滚走，清单不会孤零零吊在上面）。
+    // 第 2 行 = 标题/操作/简介/标签/相关/评论，通栏往右铺，占掉清单原先挤着的那块宽度。
     view.innerHTML = `<div class="watch">
       <div class="watch-main">
         ${stageHtml({ sources: v.sources, cover })}
+      </div>
 
+      <div class="watch-info">
         <h1 class="watch-title">${esc(v.title)}</h1>
 
         <div class="watch-byline">
@@ -5887,6 +5904,7 @@ async function openVideo(code, opts) {
       ${v.playlist && v.playlist.length ? `<button class="side-peek peek-fixed" id="watchPeek" title="展开播放清单">›</button>` : ''}
     </div>`;
     bindCards();
+    syncWatchSide(view);
     // 右侧「播放清单」也能收起来：透明按钮骑在栏间缝隙上，状态记在 localStorage
     const wWrap = view.querySelector('.watch');
     const wPeek = document.getElementById('watchPeek');
@@ -6413,6 +6431,28 @@ function plFitSide(info, want) {
   const floor = Math.min(PL_SIDE_MIN, Math.max(150, Math.round(w * 0.34)));
   const maxSide = Math.max(floor, Math.round(w - 340));
   return Math.max(floor, Math.min(want || PL_DEF.side, maxSide));
+}
+
+// 详情页右侧「播放清单」：高度跟播放器齐平，做成和播放器钉在一起的一整块。
+// 高度靠 JS 贴（播放器是 16:9 算出来的，CSS 拿不到那个数）；条目多了在栏里自己滚，
+// 页面下滑时它跟播放器一起滚走 —— 不 sticky，不会单独吊在视口里。
+function syncWatchSide(view) {
+  const wrap = view && view.querySelector ? view.querySelector('.watch') : null;
+  if (!wrap || wrap.classList.contains('watch-solo')) return;
+  const side = wrap.querySelector('.watch-side');
+  const stage = wrap.querySelector('.stage');
+  if (!side || !stage || !side.querySelector('.pl-list')) return;
+  const fit = () => {
+    if (!side.isConnected || !stage.isConnected) return;
+    const h = stage.offsetHeight || 0;
+    side.style.maxHeight = h > 120 ? Math.round(h) + 'px' : '';
+  };
+  fit();
+  if (wrap.__sideRO) wrap.__sideRO.disconnect();
+  const ro = new ResizeObserver(fit);
+  ro.observe(stage);
+  ro.observe(side);
+  wrap.__sideRO = ro;
 }
 
 function plApply(info, cfg) {

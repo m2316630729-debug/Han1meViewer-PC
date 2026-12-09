@@ -1066,6 +1066,16 @@ html[data-theme="light"] .dl-tile-vsw button.on { background: var(--accent); bor
 .watch { display:grid; grid-template-columns:minmax(0,1fr) var(--pl-side, 396px); gap:26px; align-items:start; }
 
 .watch-main { min-width:0; position:relative; }
+/* 在线播放页：第 1 行 = 播放器 + 右侧「播放清单」两栏并排，清单高度跟播放器齐平、自己内部滚，
+   谁都不 sticky —— 下滑页面时两者一起滚走，清单不会独自吊在视口里；
+   第 2 行 = 标题/操作/简介/标签/相关/评论，通栏往右铺，占掉清单原先挤占的那块宽度。 */
+.watch:not(.watch-solo) { grid-template-rows:auto auto; }
+.watch:not(.watch-solo) > .watch-main { grid-column:1; grid-row:1; }
+.watch:not(.watch-solo) > .watch-info { grid-column:1 / -1; grid-row:2; min-width:0; }
+.watch:not(.watch-solo) > .watch-side { grid-column:2; grid-row:1; position:static; top:auto;
+  /* 高度由播放器那一格决定（stretch），清单自己滚；不加 contain:size 的话
+     清单的内容高度会把第一行撑高，播放器下面就会空出一条 */
+  align-self:stretch; min-height:0; max-height:none; overflow-y:auto; contain:size; }
 .watch-main, .stage-wrap { position:relative; }
 .pl-grip { position:absolute; z-index:9; opacity:0; transition:opacity .18s; touch-action:none; border-radius:3px; user-select:none; -webkit-user-select:none; }
 .pl-grip-both { width:22px; height:22px; cursor:nwse-resize; z-index:11; }
@@ -1101,9 +1111,35 @@ html[data-theme="light"] .pl-grip:hover { background:#00000014; }
 
 /* 本地播放：标题/信息/按钮挪到右侧栏，跟着播放器往下排 */
 
-/* 本地播放页：播放器下方的播放清单（整宽，条目排成自适应网格） */
-/* 清单跨两列：右栏在窄窗只剩 150px，跟着左栏走的话清单也只有 260px 宽，标题全被截 */
-.watch-solo > #soloQhost { grid-column: 1 / -1; min-width: 0; }
+/* 本地播放页：整页钉成一屏，谁都不跟着页面往下滚
+   —— 第 1 行：播放器 + 右侧信息栏（标题/路径/那排按钮/参数）；
+      第 2 行：播放清单，紧贴播放器下沿、通栏往右铺（原来它横着占的那条空间还是它的）。
+   播放器高度按宽度算，清单吃掉剩下的高度，条目多了在清单自己里面滚。 */
+.watch.watch-solo { grid-template-columns:minmax(0,1fr) min(var(--pl-side, 396px), 42%);
+  grid-template-rows:auto minmax(0, 1fr); column-gap:26px; row-gap:0; align-items:start;
+  /* 真正能用的一屏高度 = 视口 - 顶栏 56 - .view 上边距 22 - 下边距 12 */
+  --solo-avail:calc(var(--vh, 100vh) - 90px);
+  flex:1 1 auto; min-height:0; height:auto; }
+/* 播放页不留底部那 70px 空白，整页交给 flex 一屏排满，页面自己不出滚动条，
+   否则钉好的整屏还能被拖着滚一点，看着像"跟着往下" */
+.view:has(> .watch.watch-solo) { display:flex; flex-direction:column; overflow:hidden;
+  min-height:0; padding-bottom:12px; }
+.watch-solo > .watch-main { grid-column:1; grid-row:1; min-width:0; display:flex; justify-content:center; }
+/* 播放器最多占视口高约 2/3，剩下的高度留给下面的清单；超出就上下留黑边（video 是 contain） */
+.watch-solo > .watch-main .stage:not(.pl-fit) { max-height:calc(var(--solo-avail) * 0.66);
+  max-width:calc(var(--solo-avail) * 1.17); }
+/* 右栏跟播放器一样钉在第一行，自己能滚，别把第一行撑高把清单顶出去
+   （用 #soloSide 压过下面 .watch.watch-solo .solo-side 的 position:static/max-height:none） */
+.watch.watch-solo > #soloSide { grid-column:2; grid-row:1; position:static; top:auto;
+  max-height:min(calc(var(--vh, 100vh) - 12px), calc(var(--solo-avail) * 0.78)); align-self:start;
+  overflow-y:auto; overflow-x:hidden; padding-right:6px; }
+.watch-solo > #soloQhost { grid-column:1 / -1; grid-row:2; min-width:0; min-height:140px;
+  align-self:stretch; display:flex; flex-direction:column; }
+.watch-solo > #soloQhost > .solo-qbar { flex:1 1 auto; min-height:0; display:flex;
+  flex-direction:column; margin-top:8px; }
+.watch-solo > #soloQhost > .solo-qbar.shut { flex:0 0 auto; }
+/* 清单自己滚，别把播放器顶出去 */
+.watch-solo > #soloQhost .solo-qlist { flex:1 1 auto; min-height:0; max-height:none; }
 .solo-qbar { margin-top: 14px; background:#1c1c1c; border-radius:8px; overflow:hidden; }
 .solo-qhead { display:flex; align-items:center; gap:10px; padding:9px 12px; background:#242424; }
 .solo-qhead .solo-qtitle { font-size:calc(13px * var(--ui-fs, 1)); font-weight:700; color:#fff; }
@@ -1119,18 +1155,18 @@ html[data-theme="light"] .pl-grip:hover { background:#00000014; }
 .solo-qv { font-size:calc(11px * var(--ui-fs, 1)); padding:2px 7px !important; }
 .solo-qv.on { color:var(--accent) !important; border-color:var(--accent) !important; }
 .solo-qlist { list-style:none; margin:0; padding:6px; display:grid;
-  grid-template-columns:repeat(auto-fill, minmax(min(100%, 560px), 1fr)); gap:2px;
+  grid-template-columns:repeat(auto-fill, minmax(min(100%, 430px), 1fr)); gap:2px;
   max-height:clamp(420px, calc(100vh - 300px), 900px); overflow-y:auto; }
 /* 网格：默认视图，一行 1~2 个，缩略图 184px，标题两行 */
 .solo-qv-grid .sq-title { white-space:normal; display:-webkit-box; -webkit-line-clamp:2;
   -webkit-box-orient:vertical; font-size:calc(13.5px * var(--ui-fs, 1)); }
 .solo-qv-grid .sq-item { align-items:flex-start; padding:8px; gap:12px; }
-.solo-qv-grid .sq-thumb { flex:0 0 248px; margin-top:1px; border-radius:6px; }
+.solo-qv-grid .sq-thumb { flex:0 0 176px; margin-top:1px; border-radius:6px; }
 .solo-qv-grid .sq-no { flex:0 0 20px; padding-top:3px; }
 .solo-qv-grid .sq-meta { font-size:calc(11.5px * var(--ui-fs, 1)); }
 /* 列表：单列，缩略图放大、标题两行不截断 */
 .solo-qv-rows .solo-qlist { grid-template-columns:1fr; gap:4px; }
-.solo-qv-rows .sq-thumb { flex:0 0 268px; border-radius:6px; }
+.solo-qv-rows .sq-thumb { flex:0 0 200px; border-radius:6px; }
 .solo-qv-rows .sq-title { white-space:normal; display:-webkit-box; -webkit-line-clamp:2;
   -webkit-box-orient:vertical; font-size:calc(13px * var(--ui-fs, 1)); }
 .solo-qv-rows .sq-meta { font-size:calc(11.5px * var(--ui-fs, 1)); }
@@ -1188,12 +1224,26 @@ html[data-theme="light"] .sq-btn:hover { background:#0000001a; }
 .solo-queue .side-head small { margin-left: auto; font-size:calc(11.5px * var(--ui-fs, 1)); color: var(--muted); }
 .solo-queue .pl-list { max-height: min(52vh, 520px); }
 .solo-queue .pl-item[data-lp] { cursor: pointer; }
-/* 侧栏跟播放器等高（高度由 soloSyncSideHeight 按 stage 实时写入），内容多了自己内部滚，
-   免得侧栏比播放器长、把 grid 第一行撑高，下方播放清单被顶下去空一截 */
-.watch.watch-solo .solo-side { position:static; max-height:none; overflow-y:auto; overflow-x:hidden; padding-right:6px; align-self:start; }
+/* 右栏不再按播放器高度硬钉：钉死高度会把「标签/原界面/文件夹/系统播放器/返回」那排按钮
+   裁掉一半。现在它按内容自然长高，自己钉在右侧（scroll 时不动），放不下就自己内部滚。 */
+.watch.watch-solo .solo-side { grid-column:2; grid-row:1; position:static; align-self:start;
+  max-height:min(calc(var(--vh, 100vh) - 12px), var(--solo-avail));
+  overflow-y:auto; overflow-x:hidden; padding-right:6px; }
 .watch.watch-solo .solo-side::-webkit-scrollbar { width:8px; }
 .watch.watch-solo .solo-side::-webkit-scrollbar-thumb { background:#ffffff2e; border-radius:4px; }
 html[data-theme="light"] .watch.watch-solo .solo-side::-webkit-scrollbar-thumb { background:#0000002e; }
+/* 真的只有手机那么窄时才退回单列：播放器、清单、信息栏依次往下排，谁都不裁。
+   1180 那道线太靠右了——Windows 上 1.5 倍缩放后 1716px 的窗口只有 1144 CSS 像素，
+   于是最常用的窗口反而被判成窄屏，信息栏掉到清单下面去。 */
+@media (max-width:900px) {
+  .watch.watch-solo { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto auto;
+    height:auto; }
+  .watch-solo > .watch-main { grid-column:1; grid-row:1; }
+  .watch-solo > #soloQhost { grid-column:1; grid-row:2; }
+  .watch-solo > #soloQhost .solo-qlist { max-height:clamp(320px, calc(100vh - 440px), 760px); }
+  .watch.watch-solo .solo-side { grid-column:1; grid-row:3; position:static; max-height:none;
+    overflow:visible; padding-right:0; }
+}
 
 .watch.watch-solo .solo-side .watch-title { margin-top:0; font-size:calc(17px * var(--ui-fs, 1)); line-height:calc(26px * var(--ui-fs, 1)); }
 
@@ -1295,7 +1345,7 @@ html[data-theme="light"] .watch:not(.watch-solo) > .side-peek:hover { background
 
 /* 窗口很扁时 --vh-130px 会算出几十像素，右栏连抬头都塞不下，看起来就是「清单没了」。
    给个下限：再矮也留 240px，正文由外层 #view 滚。 */
-.watch-side { min-width:0; position:sticky; top:0; max-height:max(240px, calc(var(--vh) - 130px)); overflow-y:auto; padding-right:4px; }
+.watch-side { min-width:0; position:static; top:auto; max-height:max(240px, calc(var(--vh) - 130px)); overflow-y:auto; padding-right:4px; }
 
 .watch-title { font-size:calc(20px * var(--ui-fs, 1)); line-height:calc(30px * var(--ui-fs, 1)); font-weight:700; color:#fff; margin:14px 0 10px; }
 
@@ -2105,7 +2155,8 @@ html[data-theme="light"] .grow::placeholder { color:#9a9aa6; }
   .watch { grid-template-columns:1fr; gap:22px; }
   .watch:has(.watch-side .pl-list) { grid-template-columns:minmax(0, 1fr) min(var(--pl-side, 396px), 300px); gap:20px; }
   .watch-side { position:static; max-height:none; }
-  .watch:has(.watch-side .pl-list) > .watch-side { position:sticky; top:0; max-height:max(240px, calc(var(--vh, 100vh) - 120px)); overflow-y:auto; }
+  /* 右栏现在钉在第一行、和播放器同高同顶，这里的旧限高会把它顶短/顶长，改成跟着行高走 */
+  .watch:has(.watch-side .pl-list) > .watch-side { position:static; top:auto; align-self:stretch; contain:size; min-height:0; max-height:none; overflow-y:auto; }
   .detail { grid-template-columns:1fr; }
 }
 
