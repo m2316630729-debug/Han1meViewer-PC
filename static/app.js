@@ -4008,7 +4008,29 @@ async function renderTagCollPage(allItems) {
     const moreHint = pool.length > shown.length
       ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，用右边的标签缩一下范围</div>`
       : '';
-    tcfResults.innerHTML = switcher + body + moreHint;
+    // 「用勾选建合集」的面板：状态存在 state 里跟着重画 —— 以前是临时插一段 DOM，
+    // 这页只要被重画一次（切视图、改标签、焦点/滚动引起的重绘都算）它就当场没了
+    if (!(state.tcfMkTags instanceof Set)) state.tcfMkTags = new Set();
+    const mkOn = state.tcfMkOpen === true && sel.size > 0;
+    if (!mkOn && state.tcfMkOpen) state.tcfMkOpen = false;
+    let mkTagsAll = [];
+    if (mkOn) {
+      const set = new Set();
+      sel.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => set.add(String(t))); });
+      mkTagsAll = [...set];
+    }
+    const mkHtml = mkOn ? `<div class="tcf-mk" id="tcfMakeBox">
+        <div class="tcf-mk-hd"><b>＋ 用勾选的 ${sel.size} 个视频建合集</b>
+          <small>勾中的视频一定进合集${mkTagsAll.length ? '；下面是从它们身上带的标签，点一下才一起绑定（不点就只按勾选建档）' : '；这些视频没有标签，只按勾选建档'}</small></div>
+        <div class="tcf-mk-row"><input id="tcfMkName" placeholder="合集名字（例：本季最爱）" maxlength="60" value="${esc(state.tcfMkName || '')}" /></div>
+        <div class="tcf-mk-tags" id="tcfMkTags">${mkTagsAll.map(t =>
+          `<span class="dl-tagchip" data-mk="${esc(t)}" title="点一下把这个标签也绑进合集">${esc(_tagLabel(t))}</span>`).join('')
+          || '<span class="hint">勾选的视频身上没有标签，只按勾选建档</span>'}</div>
+        <div class="tcf-mk-row"><button class="mini on" id="tcfMkGo">创建合集</button>
+          <button class="mini" id="tcfMkNo">取消</button>
+          <span class="hint" id="tcfMkTip">名字起好点「创建合集」</span></div>
+      </div>` : '';
+    tcfResults.innerHTML = switcher + mkHtml + body + moreHint;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
@@ -4026,6 +4048,18 @@ async function renderTagCollPage(allItems) {
       if (c) c.innerHTML = sel.size ? `已选 <b>${sel.size}</b> 个` : '可自由勾选想选的视频';
       const mk = document.getElementById('tcfSelMake'); if (mk) mk.disabled = !sel.size;
       const nn = document.getElementById('tcfSelNone'); if (nn) nn.disabled = !sel.size;
+      // 建合集面板跟着勾选数一起变；勾没了就把它收起来（不然标题还挂着旧数量）
+      const box = document.getElementById('tcfMakeBox');
+      if (box) {
+        if (!sel.size) { state.tcfMkOpen = false; state.tcfMkName = ''; state.tcfMkTags = new Set(); drawTcf(); return; }
+        const hd = box.querySelector('.tcf-mk-hd b');
+        if (hd) hd.textContent = `＋ 用勾选的 ${sel.size} 个视频建合集`;
+        const tp = box.querySelector('#tcfMkTip');
+        const mp = state.tcfMkTags instanceof Set ? state.tcfMkTags : new Set();
+        if (tp) tp.textContent = mp.size
+          ? `勾选 ${sel.size} 个视频 + 绑定 ${mp.size} 个标签`
+          : `只按勾选 ${sel.size} 个视频建档（不绑标签）`;
+      }
     };
     tcfResults.querySelectorAll('[data-sel]').forEach(b => {
       b.onclick = (ev) => {
@@ -4046,52 +4080,49 @@ async function renderTagCollPage(allItems) {
       paintSel();
     });
     bindMini('tcfSelNone', (ev) => { ev.stopPropagation(); sel.clear(); paintSel(); });
-    // 勾完之后直接建合集：勾中的视频强制进合集（pinned），标签默认拿它们身上的标签
+    // 勾完之后直接建合集：勾中的视频强制进合集（pinned），标签默认拿它们身上的标签。
+    // 打开/关掉只改 state，面板本身由上面那段模板画出来，重画不会把它冲掉
     bindMini('tcfSelMake', (ev) => {
       ev.stopPropagation();
       if (!sel.size) return;
-      const old = document.getElementById('tcfMakeBox');
-      if (old) { old.remove(); return; }
+      state.tcfMkOpen = !state.tcfMkOpen;
+      if (!state.tcfMkOpen) { state.tcfMkName = ''; state.tcfMkTags = new Set(); }
+      drawTcf();
+    });
+    const mkBox = document.getElementById('tcfMakeBox');
+    if (mkBox) {
       const paths = [...sel];
-      const pickedTags = new Set();
-      paths.forEach(p => { const it = allItems.find(i => i.path === p); (it && it.tags || []).forEach(t => pickedTags.add(String(t))); });
-      const box = document.createElement('div');
-      box.className = 'tcf-mk';
-      box.id = 'tcfMakeBox';
-      box.innerHTML = `<div class="tcf-mk-hd"><b>＋ 用勾选的 ${paths.length} 个视频建合集</b>
-          <small>勾中的视频一定进合集${pickedTags.size ? '；下面是从它们身上带的标签，点一下才一起绑定（不点就只按勾选建档）' : '；这些视频没有标签，只按勾选建档'}</small></div>
-        <div class="tcf-mk-row"><input id="tcfMkName" placeholder="合集名字（例：本季最爱）" maxlength="60" /></div>
-        <div class="tcf-mk-tags" id="tcfMkTags">${[...pickedTags].map(t =>
-          `<span class="dl-tagchip" data-mk="${esc(t)}" title="点一下把这个标签也绑进合集">${esc(_tagLabel(t))}</span>`).join('')
-          || '<span class="hint">勾选的视频身上没有标签，只按勾选建档</span>'}</div>
-        <div class="tcf-mk-row"><button class="mini on" id="tcfMkGo">创建合集</button>
-          <button class="mini" id="tcfMkNo">取消</button>
-          <span class="hint" id="tcfMkTip">名字起好点「创建合集」</span></div>`;
-      tcfResults.insertBefore(box, tcfResults.querySelector('.tcf-viewsw').nextSibling);
-      const mkTags = box.querySelector('#tcfMkTags');
-      const mkPicked = new Set();
-      const tip = box.querySelector('#tcfMkTip');
+      const mkPicked = state.tcfMkTags;
+      const tip = mkBox.querySelector('#tcfMkTip');
       const syncTip = () => {
         tip.textContent = mkPicked.size
           ? `勾选 ${paths.length} 个视频 + 绑定 ${mkPicked.size} 个标签`
           : `只按勾选 ${paths.length} 个视频建档（不绑标签）`;
       };
-      syncTip();
-      mkTags.querySelectorAll('[data-mk]').forEach(ch => ch.onclick = () => {
+      mkBox.querySelectorAll('[data-mk]').forEach(ch => {
         const v = ch.dataset.mk;
-        if (mkPicked.has(v)) { mkPicked.delete(v); ch.classList.remove('on'); } else { mkPicked.add(v); ch.classList.add('on'); }
-        syncTip();
+        ch.classList.toggle('on', mkPicked.has(v));
+        ch.onclick = () => {
+          if (mkPicked.has(v)) { mkPicked.delete(v); ch.classList.remove('on'); } else { mkPicked.add(v); ch.classList.add('on'); }
+          syncTip();
+        };
       });
-      box.querySelector('#tcfMkNo').onclick = () => box.remove();
-      box.querySelector('#tcfMkGo').onclick = async (e2) => {
-        const name = (box.querySelector('#tcfMkName').value || '').trim();
-        if (!name) { toast('先给合集起个名字'); return; }
+      syncTip();
+      const nm = mkBox.querySelector('#tcfMkName');
+      if (nm) { nm.oninput = () => { state.tcfMkName = nm.value; }; nm.focus(); }
+      mkBox.querySelector('#tcfMkNo').onclick = () => {
+        state.tcfMkOpen = false; state.tcfMkName = ''; state.tcfMkTags = new Set(); drawTcf();
+      };
+      mkBox.querySelector('#tcfMkGo').onclick = async (e2) => {
+        const name = (nm ? nm.value : '').trim();
+        if (!name) { toast('先给合集起个名字'); if (nm) nm.focus(); return; }
         if (!mkPicked.size && !paths.length) { toast('至少选一个标签或勾一个视频'); return; }
         const b2 = e2.currentTarget; b2.disabled = true; b2.textContent = '创建中…';
         try {
           await api('/api/tag-colls', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, tags: [...mkPicked], pinned: paths }) });
           toast(`合集已创建（${paths.length} 个视频）`);
+          state.tcfMkOpen = false; state.tcfMkName = ''; state.tcfMkTags = new Set();
           sel.clear();
           renderTagCollPage(allItems);
         } catch (err) {
@@ -4099,9 +4130,7 @@ async function renderTagCollPage(allItems) {
           b2.disabled = false; b2.textContent = '创建合集';
         }
       };
-      const nm = box.querySelector('#tcfMkName');
-      if (nm) nm.focus();
-    });
+    }
     const playAllBtn = document.getElementById('tcfPlayAll');
     if (playAllBtn) playAllBtn.onclick = () => {
       if (!playable.length) { toast('这里的视频都不在磁盘上了'); return; }
