@@ -6358,20 +6358,39 @@ function plScopeOf(stage) {
   return null;
 }
 
-function plSaved(scope) {
+// 画面比例（高度 h）按视频分别记：只有手动拖过的视频才存一份，没调过的一律走默认 16:9。
+// 侧栏宽度仍是按 scope 的全局偏好；只有高度按视频隔离，避免一条调过把别的视频也带歪。
+const PL_AR_KEY = 'plAr';
+function plArMap() {
+  try { return JSON.parse(localStorage.getItem(PL_AR_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+
+function plSaved(scope, videoKey) {
   const out = { side: PL_DEF.side, h: PL_DEF.h };
   try {
     const o = JSON.parse(localStorage.getItem(PL_KEYS[scope]) || '{}') || {};
     if (typeof o.side === 'number' && isFinite(o.side)) out.side = Math.round(o.side);
-    if (typeof o.h === 'number' && isFinite(o.h) && o.h > 0) out.h = Math.round(o.h);
   } catch (e) {}
+  // 高度只认当前视频自己存的那份；没有就保持默认（h=0 → 跟 16:9）
+  if (videoKey) {
+    const h = plArMap()[videoKey];
+    if (typeof h === 'number' && isFinite(h) && h > 0) out.h = Math.round(h);
+  }
   return out;
 }
 
-function plSave(scope, cfg) {
+function plSave(scope, cfg, videoKey) {
   try {
-    localStorage.setItem(PL_KEYS[scope], JSON.stringify({ side: Math.round(cfg.side), h: Math.round(cfg.h || 0) }));
+    localStorage.setItem(PL_KEYS[scope], JSON.stringify({ side: Math.round(cfg.side), h: 0 }));
   } catch (e) {}
+  if (videoKey) {
+    try {
+      const m = plArMap();
+      if (cfg.h > 0) m[videoKey] = Math.round(cfg.h);
+      else delete m[videoKey];                 // 双击复位 = 这个视频回到默认比例
+      localStorage.setItem(PL_AR_KEY, JSON.stringify(m));
+    } catch (e) {}
+  }
 }
 
 // 播放器被拖成非 16:9 时，控制条（.pc）是浮在画面下沿的。
@@ -6427,7 +6446,9 @@ function bindPlGrips(stage) {
     if (plPlacer) plPlacer();
     return;
   }
-  const cfg = plSaved(info.scope);
+  // 当前视频的键：只有这个视频手动拖过的比例会被记住（见 plSaved/plSave）
+  const videoKey = stage.dataset.plKey || '';
+  const cfg = plSaved(info.scope, videoKey);
 
   const place = () => {
     if (!stage.isConnected || !box.contains(stage)) return;
@@ -6524,7 +6545,7 @@ function bindPlGrips(stage) {
       document.body.classList.remove('pl-dragging', 'pl-drag-width', 'pl-drag-height', 'pl-drag-both');
       cfg.side = side;
       if (kind !== 'width') cfg.h = h;      // 只拖宽度那一下，高度别被顺带钉死
-      plSave(info.scope, cfg);
+      plSave(info.scope, cfg, videoKey);
       plApply(info, cfg);
       place();
       setTimeout(() => info.wrap.classList.remove('pl-show'), 800);
@@ -6545,7 +6566,7 @@ function bindPlGrips(stage) {
     g.addEventListener('dblclick', ev => {
       ev.preventDefault();
       ev.stopPropagation();
-      plSave(info.scope, PL_DEF);
+      plSave(info.scope, PL_DEF, videoKey);
       cfg.side = PL_DEF.side; cfg.h = PL_DEF.h;
       plApply(info, PL_DEF);
       place();
@@ -6561,9 +6582,25 @@ function bindPlGrips(stage) {
 }
 
 // ── 详情页内嵌播放器（预览图做海报，点播放就地播放，不弹全屏层） ──
+// 一个视频在「画面比例」里的身份：在线片用 code，本地片用文件路径，都没有就用标题。
+function plVideoKey(v) {
+  try {
+    if (v && v.code) return 'c:' + v.code;
+    if (v && v.sources && v.sources.length) {
+      const u = v.sources[0].url || '';
+      const m = u.match(/[?&]path=([^&]+)/);
+      if (m) return 'p:' + decodeURIComponent(m[1]);
+    }
+    if (v && (v.title || v.name)) return 't:' + (v.title || v.name);
+  } catch (e) {}
+  return '';
+}
+
 function bindStage(v, opts) {
   opts = opts || {};
   const stage = document.getElementById('stage');
+  // 比例按视频隔离：把这个视频的键写到 stage 上，bindPlGrips 据此取它自己存的比例
+  if (stage) stage.dataset.plKey = plVideoKey(v);
   const dv = document.getElementById('detailVideo');
   const poster = document.getElementById('stagePoster');
   const chip = document.getElementById('stageChip');
