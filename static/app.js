@@ -3732,7 +3732,7 @@ async function renderTagCollPage(allItems) {
   const myView = viewSeq;
   let d;
   try { d = await api('/api/tag-colls'); }
-  catch (e) { view.innerHTML = `<h1>🗂 标签合集</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return; }
+  catch (e) { view.innerHTML = `<h1>🗂 按标签组合集</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return; }
   if (myView !== viewSeq) return;
   const lib = await _loadTagLib();
   if (myView !== viewSeq) return;
@@ -3915,12 +3915,12 @@ async function renderTagCollPage(allItems) {
         <button data-coll-view="tiles" class="${state.tcCollView === 'tiles' ? 'on' : ''}" title="一个合集一块方块，封面是里面第一个视频">▦ 方块</button>
         <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
       </div>`;
-  view.innerHTML = `<div class="dl-top"><h1>🗂 标签本地合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归类，合集不占下载页其它位置</small></h1>
+  view.innerHTML = `<div class="dl-top"><h1>🗂 按标签组合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归堆，也能手工挑视频建；不占下载页其它位置</small></h1>
       <span class="tc-sp"></span>${collViewSw}</div>
     <div class="dl-pages tc-pages">
       <button class="dl-page" data-dlpage="done">✓ 已完成<small>${allItems.filter(x => x.status === 'done').length}</small></button>
       <button class="dl-page" data-dlpage="busy">⏬ 下载中<small>${allItems.filter(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused')).length}</small></button>
-      <button class="dl-page on" data-dlpage="tagcoll">🗂 标签合集</button>
+      <button class="dl-page on" data-dlpage="tagcoll" title="按视频的标签自动归堆，也可以手工挑视频建">🗂 按标签组合集</button>
     </div>
     <div class="tcf-filter${state.tcFilterShut ? ' shut' : ''}" id="tcfFilter">
       <div class="tcf-hd" id="tcfHd">
@@ -4632,7 +4632,7 @@ async function renderDownloads() {
     ? `<div class="dl-pages">
       <button class="dl-page${state.dlPage === 'done' ? ' on' : ''}" data-dlpage="done">✓ 已完成<small>${doneN}</small></button>
       <button class="dl-page${state.dlPage === 'busy' ? ' on' : ''}" data-dlpage="busy">⏬ 下载中<small>${active}</small></button>
-      <button class="dl-page${state.dlPage === 'tagcoll' ? ' on' : ''}" data-dlpage="tagcoll">🗂 标签合集</button>
+      <button class="dl-page${state.dlPage === 'tagcoll' ? ' on' : ''}" data-dlpage="tagcoll" title="按视频的标签自动归堆，也可以手工挑视频建">🗂 按标签组合集</button>
       ${collapseAll}
     </div>`
     : '';
