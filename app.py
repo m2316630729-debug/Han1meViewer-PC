@@ -39,7 +39,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v364"
+APP_VER = "v390"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -178,6 +178,14 @@ _dl_meter: dict[str, dict[str, float]] = {}
 _dl_pause: set[str] = set()
 _dl_cancel: set[str] = set()
 _dl_procs: dict[str, set] = {}
+
+# 每个分片「应该有多长」。_parts_written 累加时按它封顶：CDN 偶尔忽略 Range、
+# 把整片灌进一个 4 MB 的分片（实测 1.1 GB 的片子出现过单块 911 MB），
+# 分片总和于是冲到总长好几倍，min(total, ...) 一夹就成了假的 100%。
+_part_cap: dict[str, int] = {}
+# 已经下完全部分片、正在拼成品的任务（str(path)）。这段时间进度是满的但还没完，
+# 界面上要显示「拼接中」，不能又变成「100% · 连接中」让人以为卡死。
+_merging: set[str] = set()
 
 
 class _DlStop(Exception):
@@ -558,7 +566,7 @@ def _parse_curl_args(args: list[str]) -> dict[str, Any]:
     }
     takes_value = {"-A", "-H", "-x", "-r", "-o", "-w", "-D", "-X", "-b", "-c",
                    "--data-binary", "--data", "--connect-timeout", "--max-time",
-                   "--speed-limit", "--speed-time", "--retry"}
+                   "--speed-limit", "--speed-time", "--retry", "--max-filesize"}
     # 展开合并短 flag：-sSLI / -skL / -sS 这种。只在整串都是「无值短 flag」时展开，
     # 免得把 -oFILE / -Axxx 这种带值的拆坏。
     bare_short = set("sSLkvIf")
@@ -5246,7 +5254,8 @@ def _curl_span(url: str, start: int, end: int, out: Path, tries: int = 3,
             args[args.index("-r") + 1] = f"{start + have}-{end}"
             tmp = out.with_suffix(out.suffix + ".tmp")
             tmp.unlink(missing_ok=True)
-            r = _curl_k(args + ["-o", str(tmp), url], 1800, key)
+            r = _curl_k(args + ["--max-filesize", str(want - have + 1),
+                                "-o", str(tmp), url], 1800, key)
             got = tmp.stat().st_size if tmp.exists() else 0
             if got > (want - have):
                 # 服务器不认 Range：把整个文件回了回来。拼进去就是垃圾，当失败
@@ -5266,7 +5275,10 @@ def _curl_span(url: str, start: int, end: int, out: Path, tries: int = 3,
             last = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
             continue
         out.unlink(missing_ok=True)
-        r = _curl_k(args + ["-o", str(out), url], 1800, key)
+        # --max-filesize：不问 Range 的服务器会从 0 开始灌整部片子。以前没有这道闸，
+        # curl 会老老实实写完 1 GB 才退出（分片涨到 911 MB，进度 min(total, …) 早已
+        # 假满 100%，界面看着就是「100% 卡住」）。带上它 curl 几秒内就 (63) 退出。
+        r = _curl_k(args + ["--max-filesize", str(want + 1), "-o", str(out), url], 1800, key)
         got = out.stat().st_size if out.exists() else 0
         if got > want:
             # 服务器不认 Range：回了个整文件（以前就是这样拼出 1.6 GB 的假 4K）
@@ -5335,6 +5347,8 @@ def _curl_parts(url: str, path: Path, total: int, parts: int, referer: str = "",
     暂停 / 取消时掐掉线程里的 curl，已下的分片留着（暂停）或删掉（取消）。
     """
     jobs = _chunk_jobs(path, total, max(1, parts))
+    for _s, _e, _out in jobs:
+        _part_cap[str(_out)] = _e - _s + 1
     lock = threading.Lock()
     pending: list[tuple[int, int, Path, int]] = [(s, e, out, 2) for s, e, out in jobs]
     err: list[BaseException] = []
@@ -5405,23 +5419,36 @@ def _curl_parts(url: str, path: Path, total: int, parts: int, referer: str = "",
                     p.unlink(missing_ok=True)
                 raise RuntimeError(f"分段长度不对：{last_bad}")
     tmp_final = path.with_suffix(path.suffix + ".join")
-    with tmp_final.open("wb") as fh:
+    _merging.add(str(path))
+    try:
+        with tmp_final.open("wb") as fh:
+            for _s, _e, out in jobs:
+                with out.open("rb") as src:
+                    shutil.copyfileobj(src, fh, 1024 * 1024)
+        tmp_final.replace(path)
+        for p in _part_files(path):
+            p.unlink(missing_ok=True)
+    finally:
+        _merging.discard(str(path))
         for _s, _e, out in jobs:
-            with out.open("rb") as src:
-                shutil.copyfileobj(src, fh, 1024 * 1024)
-    tmp_final.replace(path)
-    for p in _part_files(path):
-        p.unlink(missing_ok=True)
+            _part_cap.pop(str(out), None)
 
 
 def _parts_written(path: Path) -> int:
-    """已落盘的分段字节数（续传时新数据先写进 .pN.tmp，也算在内）。"""
+    """已落盘的分段字节数（续传时新数据先写进 .pN.tmp，也算在内）。
+
+    每片按 _part_cap 里记的应有长度封顶。CDN 不理 Range 的那一跳会把整片都
+    灌进当前分片，分片总和能比总长大好几倍；不封顶的话 min(total, ...) 立刻
+    夹到 100%，界面显示「100% 卡住」而实际才拉到七成。
+    """
     n = 0
     for q in _part_files(path):
         try:
-            n += q.stat().st_size
+            got = q.stat().st_size
         except OSError:
-            pass
+            continue
+        cap = _part_cap.get(str(q))
+        n += min(got, cap) if cap else got
     return n
 
 
@@ -5575,7 +5602,10 @@ async def _download_hls(url: str, path: Path, referer: str = "", key: str = "") 
         async with lock:
             pending[idx] = data
             while write_index in pending:
-                f.write(pending.pop(write_index))
+                _data = pending.pop(write_index)
+                if _data.lstrip()[:7] == b"#EXTM3U":
+                    raise RuntimeError("m3u8 placeholder instead of video segment")
+                f.write(_data)
                 write_index += 1
             f.flush()
             prog = _progress.get(str(path))
@@ -5733,7 +5763,7 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
     _dl_pause.discard(str(path))
     _dl_cancel.discard(str(path))
     _dl_jobs[str(path)] = {"mode": mode, "referer": referer, "title": title,
-                           "url": url, "quality": quality}
+                           "url": url, "quality": quality, "code": code}
     _progress[str(path)] = {"total": 0, "written": 0, "status": "queued"}
     rec = next((x for x in _state["downloads"] if x.get("path") == str(path)), None)
     if rec is not None:
@@ -6015,7 +6045,11 @@ async def _download_ytdlp(url: str, path: Path, referer: str = "",
     # 国内站（B站等）直连更快也更稳：走代理反而会被 CDN 拒绝
     cn_host = host and (host.endswith("bilibili.com") or host.endswith("b23.tv")
                         or host.endswith("bilivideo.com") or host.endswith("hdslb.com"))
-    if _state["proxy"] and not cn_host:
+    # hl365 这类自建播放器的加密 HLS 分发域名都是国内 *.cn（op./as./qw. 前缀），
+    # 经 7897 代理会被 CDN 拒绝或时通时断（实测 7 集里 5 集失败），直连全通。
+    # 只放行「国内 .cn 的 m3u8 直链」，国外需要代理的站行为不变。
+    is_cn_m3u8 = (host or "").endswith(".cn") and url.lower().split("?")[0].endswith(".m3u8")
+    if _state["proxy"] and not cn_host and not is_cn_m3u8:
         cmd += ["--proxy", _state["proxy"]]
     cmd += list(extra or []) + [url]
     proc = await asyncio.create_subprocess_exec(
@@ -6260,7 +6294,7 @@ def _remux_ts(path: Path) -> Path | None:
     try:
         r = subprocess.run(
             [exe, "-y", "-loglevel", "error", "-i", str(path), "-c", "copy",
-             "-bsf:a", "aac_adtstoasc", str(out)],
+             "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", str(out)],
             capture_output=True, timeout=1800)
         if r.returncode == 0 and out.is_file() and out.stat().st_size > 65536:
             try:
@@ -6430,6 +6464,30 @@ async def _dl_worker_loop() -> None:
                                   "started": prog.get("started")}
                 _say(f"已暂停 {path.name}")
         except Exception as exc:
+            # 直链票据过期：同一条链永远是 410 / 143 字节占位，重试一百次也一样。
+            # 这里用记录里的 code 换一条新链，把已经下好的分片接上重来一次。
+            code0 = str(job.get("code") or "")
+            if (code0 and not job.get("refreshed")
+                    and (_src_expired(url) or "410" in str(exc) or "只回了" in str(exc))):
+                job["refreshed"] = True
+                fresh = await asyncio.to_thread(
+                    _refresh_src, code0, str(job.get("quality") or ""))
+                if fresh and str(fresh.get("url") or "").startswith("http"):
+                    d = _dl_find(key)
+                    if d is not None:
+                        d["src"] = str(fresh.get("url"))
+                        if str(fresh.get("quality") or ""):
+                            d["quality"] = str(fresh.get("quality"))
+                        save_state()
+                    pg = _progress.get(key) or {}
+                    _progress.pop(key, None)
+                    _dl_pause.discard(key)
+                    _dl_cancel.discard(key)
+                    if _dl_resume_one(key):
+                        _say(f"直链过期，换新链接着下：{path.name}")
+                        continue
+                    _progress[key] = {"total": pg.get("total", 0),
+                                      "written": pg.get("written", 0), "status": "queued"}
             _say(f"下载失败 {path.name}: {exc!r}")
             _progress[key] = {"total": 0, "written": 0, "status": "failed",
                               "error": str(exc)[:200]}
@@ -6584,6 +6642,49 @@ def _scrape_source(url: str) -> tuple[str, str, str]:
     raise RuntimeError(f"页面里的 {len(cands)} 个直链都不是正片（最大的也就几 MB）")
 
 
+def _scrape_dplayer_sources(url: str) -> list[tuple[str, str, str]]:
+    """DPlayer 自建播放器页（hl365 等）：从 data-config 的 video 里取正片 m3u8。
+
+    这类站 yt-dlp 只走 generic → Unsupported URL；正片藏在 data-config JSON 的
+    video.url（或 video.urls[]），且是 AES-128 加密 HLS，必须交给 yt-dlp 解密。
+    这里只负责把每集正片地址 / 标题 / 封面抠出来，一页多集全部返回。
+    """
+    page = _get_text(url, 60)
+    soup = BeautifulSoup(page, "html.parser")
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for d in soup.select(".dplayer"):
+        raw = d.get("data-config") or ""
+        if not raw:
+            continue
+        try:
+            cfg = json.loads(raw)
+        except Exception:
+            continue
+        v = cfg.get("video") or {}
+        u = str(v.get("url") or "").strip()
+        if not u or ".m3u8" not in u.lower():
+            for line in (v.get("urls") or []):
+                cand = str(line.get("url") or "").strip()
+                if cand and ".m3u8" in cand.lower():
+                    u = cand
+                    break
+        if not u or u in seen:
+            continue
+        # 排掉广告位：video_ads_url / pre_ads / post_ads 都不在 video.url 里，
+        # 但有些站把广告塞进 video.urls[]，按配置里的广告地址比对一次。
+        ads = {str(cfg.get(k) or "") for k in
+               ("video_ads_url", "video_ads_url_h", "backend_video_ads_url",
+                "backend_video_ads_url_h")}
+        if u in ads:
+            continue
+        seen.add(u)
+        t = str(d.get("data-video_title") or "").strip()
+        pic = str(v.get("pic") or "").strip()
+        out.append((u, _clean_title(t), pic))
+    return out
+
+
 @app.post("/api/download-link")
 async def download_link(body: dict[str, Any]):
     """通用下载：粘任意片子链接（或 missav 番号）就交给 yt-dlp。
@@ -6607,6 +6708,7 @@ async def download_link(body: dict[str, Any]):
     target = raw
     scraped = False
     skip_meta = False
+    srcs: list[tuple[str, str, str]] = []  # DPlayer 多集：(m3u8, 标题, 封面)
     if _is_missav321(raw):
         try:
             target, got = await asyncio.to_thread(_missav321_source, raw)
@@ -6626,25 +6728,47 @@ async def download_link(body: dict[str, Any]):
         # 本身就是 mp4 / m3u8 直链：不用抓页面，直接排队
         pass
     elif not _known_site(raw):
-        # yt-dlp 只走 generic 的站：先从页面里抠它自己的直链，抠不到再退 yt-dlp
+        # DPlayer 自建播放器（hl365 等）：data-config 里是加密 HLS，
+        # 抠出来交给 yt-dlp 解密，常规 _scrape_source 的正则碰不到它。
         try:
-            got_url, got_title, got_thumb = await asyncio.to_thread(_scrape_source, raw)
-            target, scraped = got_url, True
-            title = title or got_title
-            cover = cover or got_thumb
-            referer = referer or raw
-        except Exception as exc:
-            _say(f"页面直链没找到 {raw[:70]}：{exc}")
-            if not _ytdlp():
-                raise HTTPException(502, "取源失败：" + str(exc)
-                                    + "；包里也没有 yt-dlp.exe（tools\\yt-dlp.exe）")
-    if not scraped and not _is_direct_media(raw) and not _ytdlp():
+            srcs = await asyncio.to_thread(_scrape_dplayer_sources, raw)
+        except Exception:
+            srcs = []
+        if not srcs:
+            # yt-dlp 只走 generic 的站：先从页面里抠它自己的直链，抠不到再退 yt-dlp
+            try:
+                got_url, got_title, got_thumb = await asyncio.to_thread(_scrape_source, raw)
+                target, scraped = got_url, True
+                title = title or got_title
+                cover = cover or got_thumb
+                referer = referer or raw
+            except Exception as exc:
+                _say(f"页面直链没找到 {raw[:70]}：{exc}")
+                if not _ytdlp():
+                    raise HTTPException(502, "取源失败：" + str(exc)
+                                        + "；包里也没有 yt-dlp.exe（tools\\yt-dlp.exe）")
+    if not srcs and not scraped and not _is_direct_media(raw) and not _ytdlp():
         raise HTTPException(500, "包里没有 yt-dlp.exe，先把它放进 tools\\")
-    if not scraped and not _is_direct_media(raw) and not skip_meta and (not title or not cover):
+    if not srcs and not scraped and not _is_direct_media(raw) and not skip_meta and (not title or not cover):
         m_title, m_thumb = await _ytdlp_meta(target, referer)
         title = title or m_title
         cover = cover or m_thumb
     who = _host(raw) or "link"
+    if srcs:
+        # DPlayer 多集：每集一条 ytdlp 任务；标题用页面自带的 001/002/... 后缀防去重合并
+        if not _ytdlp():
+            raise HTTPException(500, "加密 HLS 需要 yt-dlp.exe 解密，包里没有 tools\\yt-dlp.exe")
+        referer = referer or raw
+        paths, fresh_cnt = [], 0
+        for u, t, pic in srcs:
+            p, fresh = _dl_enqueue(u, t or title, "", "",
+                                   cover or pic, who, LINK_GENRE,
+                                   mode="ytdlp", referer=referer)
+            paths.append(p)
+            fresh_cnt += 1 if fresh else 0
+        return {"ok": True, "path": str(paths[0]), "enqueued": fresh_cnt > 0,
+                "duplicate": fresh_cnt == 0, "title": title or srcs[0][1],
+                "count": len(paths)}
     if not title:
         title = who + "-" + time.strftime("%Y%m%d-%H%M%S")
     direct = _is_direct_media(raw)
@@ -6703,6 +6827,12 @@ async def download_batch(body: dict[str, Any]):
             "failed": failed}
 
 
+# 这些图床返回的是加密/混淆数据（不是真图片），浏览器 <img> 一律裂图；
+# 下载页拿到这种封面时改成本地视频抽帧图，保证「下载完就有封面」。
+# 新图床出现裂图时把域名加进来即可。
+_BAD_COVER_HOSTS = {"pic.vojggi.cn"}
+
+
 @app.get("/api/downloads")
 async def downloads():
     if not _boot_done[0]:
@@ -6759,6 +6889,29 @@ async def downloads():
         if prog is not None and prog.get("status") in ("downloading", "paused"):
             d["size"] = max(d["size"], prog.get("written", 0) or 0)
         d["exists"] = exists
+        # 成品已经在盘上、记录也是 done：上次失败/上次拼接留下的 error、stage
+        # 是过期状态。不清掉的话接口会同时给出 done 和「下载失败…」，
+        # 页面标题栏和日志都会显示成没下完。
+        if exists and (prog is None or prog.get("status") == "done"):
+            d.pop("error", None)
+            d.pop("stage", None)
+        # 坏图床的封面（加密数据）换成从本地视频抽的一帧，保证有封面
+        _cov = str(d.get("cover") or "")
+        if exists:
+            # 没抓到封面（链接下载源站不给图、扫描出来的文件本来就没记录、
+            # 或者记录里是空的）或者图床是坏的：都拿本地视频抽一帧顶上，
+            # 不然页面上只剩一个黄色文件夹占位块。抽帧按需进行、结果有缓存。
+            _bad = False
+            if _cov.startswith("http"):
+                try:
+                    _chost = (urlparse(_cov).hostname or "").lower()
+                except Exception:
+                    _chost = ""
+                _bad = _chost in _BAD_COVER_HOSTS
+                if _bad:
+                    d["cover"] = "/api/local-thumb?path=" + quote(str(p)) + "&at=8"
+            elif not _cov:
+                d["cover"] = "/api/local-thumb?path=" + quote(str(p)) + "&at=8"
         # 排序用：文件最后写入时间；还没落盘（刚排队）就用开跑时间
         try:
             d["at"] = p.stat().st_mtime if exists else 0.0
@@ -6785,6 +6938,10 @@ async def downloads():
                 d["queue"] = 0
                 _resumed.discard(d["path"])
                 d.pop("resumed", None)
+                # 这一轮已经下完了：上一次失败留下的 error 文案必须清掉，
+                # 否则接口里 done 和「下载失败…」同时存在，页面/日志都会看晕。
+                d.pop("error", None)
+                d.pop("stage", None)
             elif prog["status"] == "failed":
                 _resumed.discard(d["path"])
                 d["status"] = "failed"
@@ -6813,6 +6970,10 @@ async def downloads():
                 d["frag"] = [int(prog.get("frag_done") or 0), ft]
             d["written"] = prog.get("written", 0)
             d["total"] = prog.get("total", 0)
+            # 分片全下完、正在拼成品：进度是满的但活还没干完，单独标一个阶段，
+            # 免得界面显示「100% · 连接中」看起来像卡死
+            if prog["status"] == "downloading" and d["path"] in _merging:
+                d["stage"] = "merge"
             d["started"] = prog.get("started")
             if prog["status"] == "downloading":
                 written, total = d["written"], d["total"]
@@ -6873,7 +7034,9 @@ async def downloads():
             kind = parts[0] if len(parts) >= 2 else ""
             keep.append({"name": p.name, "path": str(p), "title": p.stem,
                          "status": "done", "kind": p.suffix.lstrip(".").lower(),
-                         "code": "", "quality": "", "cover": "",
+                         "code": "", "quality": "",
+                         # 目录里捡到的文件没有站点封面，直接给本地抽帧地址
+                         "cover": "/api/local-thumb?path=" + quote(str(p)) + "&at=8",
                          "genre": kind or "",
                          # 文件夹现在放的是视频名，不能再当作者用；作者只从下载记录里取
                          "author": "", "folder": parts[-1] if len(parts) >= 2 else "",
@@ -6900,6 +7063,67 @@ async def downloads():
 
 _dl_genre_tried: set[str] = set()
 _dl_genre_sem = asyncio.Semaphore(2)
+
+
+# 镜像的直链带票据：`?token=...&expires=1796826947` 或 `?secure=xxx==,1796925662`。
+# 票据一过期，同一条链再敲就是 410 Gone（带 Referer）或 143 字节占位列表（不带 Referer），
+# 所以续传 / 批量重试之前必须先看一眼票据，过期的先用 code 换新链。
+_EXP_PATS = (re.compile(r"[?&]expires=(\d{10})"),
+             re.compile(r"[?&]secure=[^&,]*, *(\d{10})"))
+
+
+def _src_expired(src: str, skew: int = 120) -> bool:
+    """直链里的票据时间戳已过期（留 skew 秒余量）→ 再拿它重试只会白等一次失败。"""
+    src = str(src or "")
+    if not src:
+        return True
+    ts: list[int] = []
+    for pat in _EXP_PATS:
+        ts += [int(m) for m in pat.findall(src)]
+    if not ts:
+        return False
+    return max(ts) <= time.time() + skew
+
+
+def _refresh_src(code: str, quality: str = "") -> dict[str, str] | None:
+    """用 code 重新问一次详情页，换一条新的片源。
+
+    镜像的 src 几小时就过期，继续下载、批量下载、硬盘上躺着的旧记录
+    全是拿旧链重试 —— 结果就是「410 Gone / 只回 538 字节就断流」。
+    """
+    code = str(code or "").strip()
+    if not code:
+        return None
+    try:
+        url = urljoin(_state["base"], f"watch?v={code}")
+        v = parse_video(_get_text(url), code, url)
+    except Exception as exc:
+        _say(f"刷新直链失败 {code}: {exc!r}")
+        return None
+    src = _pick_source(v.sources or [], quality)
+    if not src or not str(src.get("url") or "").startswith("http"):
+        _say(f"刷新直链 {code}: 详情页没有可用片源")
+        return None
+    return src
+
+
+def _dl_prep_src(raw: str) -> bool:
+    """续传之前把过期直链换成新的（阻塞，放线程里跑）。返回是否真的换了。"""
+    d = _dl_find(raw)
+    if d is None:
+        return False
+    src = str(d.get("src") or "")
+    if src.startswith("http") and not _src_expired(src):
+        return False
+    fresh = _refresh_src(str(d.get("code") or ""), str(d.get("quality") or ""))
+    if not fresh:
+        return False
+    d["src"] = str(fresh.get("url") or src)
+    if str(fresh.get("quality") or ""):
+        d["quality"] = str(fresh.get("quality") or "")
+    save_state()
+    _say(f"换上新鲜直链：{Path(str(d.get('path') or raw)).name}")
+    return True
 
 
 def _dl_find(raw: str) -> dict[str, Any] | None:
@@ -6947,6 +7171,18 @@ def _dl_resume_one(raw: str) -> bool:
     src = str(d.get("src") or "")
     if not src.startswith("http"):
         return False
+    if _src_expired(src):
+        # 旧票据已死：先问一次新链再排（同步抓详情页，页面缓存命中时不到 1 秒）
+        fresh = _refresh_src(str(d.get("code") or ""), str(d.get("quality") or ""))
+        if fresh:
+            src = str(fresh.get("url") or src)
+            d["src"] = src
+            if str(fresh.get("quality") or ""):
+                d["quality"] = str(fresh.get("quality") or "")
+            save_state()
+        else:
+            _say(f"直链过期且换不到新链：{Path(key).name}")
+            return False
     _dl_pause.discard(key)
     _dl_cancel.discard(key)
     _dl_enqueue(src, str(d.get("title") or Path(key).stem),
@@ -7939,14 +8175,73 @@ def open_folder(body: dict[str, Any]):
     return {"ok": True}
 
 
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _range_response(request: Request, p: Path, media_type: str):
+    """自己实现 Range，不指望框架。
+
+    安卓端打包的是 starlette 0.27，它的 FileResponse 根本没有字节分段的概念
+    （回 200 整段、不带 Content-Range），播放器一拖进度就只能从头重下一遍 ——
+    用户看到的就是「本地播放能播不能快进，一快进就跳回开头」。
+    这里自己按 Range 头切文件，PC 端和安卓端行为一致。
+    """
+    try:
+        size = p.stat().st_size
+    except OSError:
+        raise HTTPException(404, "文件不存在")
+    hdr = (request.headers.get("range") or "").strip()
+    m = _RANGE_RE.match(hdr)
+    start, end = 0, size - 1
+    partial = False
+    if m and (m.group(1) or m.group(2)):
+        a, b = m.group(1), m.group(2)
+        if a == "":
+            # bytes=-N：末尾 N 字节
+            n = int(b)
+            start = max(0, size - n) if n > 0 else size
+            end = size - 1
+        else:
+            start = int(a)
+            end = int(b) if b else size - 1
+        if end >= size:
+            end = size - 1
+        if start >= size or start > end:
+            return Response(status_code=416,
+                            headers={"Content-Range": f"bytes */{size}",
+                                     "Accept-Ranges": "bytes"})
+        partial = True
+    length = (end - start + 1) if size > 0 else 0
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(length),
+               "Cache-Control": "no-store"}
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    def body():
+        with p.open("rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(256 * 1024, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(body(), status_code=206 if partial else 200,
+                             media_type=media_type, headers=headers)
+
+
 @app.get("/api/local-video")
-def local_video(path: str = Query(...)):
+def local_video(request: Request, path: str = Query(...)):
     p = Path(path)
     if not p.is_file():
         raise HTTPException(404, "文件不存在")
     mime = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
             ".mkv": "video/x-matroska", ".ts": "video/mp2t"}.get(p.suffix.lower(), "video/mp4")
-    return FileResponse(p, media_type=mime)
+    # 走自己实现的 Range：安卓端 starlette 0.27 的 FileResponse 不支持分段，
+    # 回整段 200 之后播放器拖进度只能重头下，看起来就是「快进跳回开头」。
+    return _range_response(request, p, media_type=mime)
 
 
 _META_CACHE: dict[str, tuple[float, int, dict]] = {}

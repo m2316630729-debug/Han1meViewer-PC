@@ -3373,7 +3373,7 @@ function dlqRowHtml(x) {
   const sizeLine = (live || paused) && x.total ? ` · ${sizeText(x.written || 0)} / ${sizeText(x.total)}${fragTxt}` : fragTxt;
   const right = live
     ? `<b>${x.pct ? `${x.pct.toFixed(1)}%` : '…'}</b><span>${
-      [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || '连接中'}</span>`
+      [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || (x.stage === 'merge' ? '拼接中…' : '连接中')}</span>`
     : paused
       ? `<b class="pause">暂停</b><span>${x.pct ? `${x.pct.toFixed(1)}%` : '等继续'}</span>`
       : `<b class="wait">排队</b><span>第 ${x.queue || 1} 位</span>`;
@@ -3407,7 +3407,7 @@ function dlqTileHtml(x) {
   const sizeLine = (live || paused) && x.total ? ` · ${sizeText(x.written || 0)} / ${sizeText(x.total)}` : '';
   const fragTxt = (live || paused) && Array.isArray(x.frag) ? `片段 ${x.frag[0]}/${x.frag[1]}` : '';
   const spd = live
-    ? [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : '', fragTxt].filter(Boolean).join(' · ') || '连接中'
+    ? [fmtSpeed(x.speed), fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : '', fragTxt].filter(Boolean).join(' · ') || (x.stage === 'merge' ? '拼接中…' : '连接中')
     : paused ? (x.pct ? `已下 ${x.pct.toFixed(1)}%` : (fragTxt || '等继续')) : `第 ${x.queue || 1} 位`;
   return `<article class="dlq-tile${live ? ' live' : paused ? ' paused' : ' que'}" data-path="${esc(x.path)}" title="${esc(x.title || x.name || '')}\n${esc(spd)}">
     <div class="dlq-tile-thumb">
@@ -3458,8 +3458,12 @@ async function refreshDlQueue(d) {
   // 收起状态下也要把抬头上的数字刷新一遍
   const sum = document.getElementById('dlqSum');
   if (sum) sum.innerHTML = dlqSumHtml(d, all);
-  const sig = JSON.stringify([queueIsTiles(), items.map(x => [x.path, x.status, x.pct, x.queue, x.speed,
-    Math.round((x.written || 0) / 1048576)])]);
+  // 只认「队列里有哪些任务、各自什么阶段、排队第几」：进度和速度由 refreshDlDyn 就地改，
+  // 塞进签名就会每 1.2 秒整块重画一次队列区，进度条闪、鼠标 hover 也会被冲断。
+  const sig = JSON.stringify([queueIsTiles(), items.map(x => {
+    const s = typeof x.status === 'string' ? x.status : '';
+    return [x.path, s.startsWith('downloading') ? 'downloading' : s, s === 'queued' ? (x.queue || 0) : 0];
+  })]);
   if (sig === dlqSig && box.querySelector('.dlq-row, .dlq-tile')) return;
   dlqSig = sig;
   box.innerHTML = items.map(queueIsTiles() ? dlqTileHtml : dlqRowHtml).join('');
@@ -3520,18 +3524,39 @@ function bindDlqRows(scope) {
   });
 }
 
+// 结构签名：只认「会影响这一屏怎么排」的字段（任务在不在、阶段、成败、排队序号……）。
+// 进度（pct / written / frag / speed）不算结构：下载中每 1.2 秒都会变，
+// 以前把它们也塞进签名，导致每次轮询都整页重画，正在粘贴的链接框被新节点冲掉、焦点也没了。
+function dlStructSig(items) {
+  return JSON.stringify(items.map(x => {
+    const s = typeof x.status === 'string' ? x.status : '';
+    // 分片全下完、正在拼成品（stage='merge'）要变一次：那一段界面从「99% 连接中」跳成「拼接中…」
+    const phase = s.startsWith('downloading')
+      ? 'downloading' + (x.stage ? ':' + x.stage : '')
+      : s;
+    return [x.path, phase, !!x.exists, phase === 'paused' ? (x.resumed ? 'r' : '') : '',
+      phase === 'failed' ? (x.error || '') : '', phase === 'queued' ? (x.queue || 0) : 0];
+  }));
+}
+
+// 页面这一屏用哪些任务（renderDownloads 和 refreshDlDyn 必须用同一份，不然签名永远对不上）
+function dlScopeItems(d) {
+  const scope = state.dlScope === 'link' ? 'link' : 'all';
+  const allItems = d.items || [];
+  const linkItems = allItems.filter(x => (x.genre || '').trim() === '链接下载');
+  const localItems = (d.local_colls || []).reduce((acc, c) => acc.concat(c.items || []), []);
+  const items = scope === 'link' ? linkItems.concat(localItems) : allItems.filter(x => (x.genre || '').trim() !== '链接下载');
+  return { scope, allItems, linkItems, localItems, items };
+}
+
 // 有任务在跑时的轻量刷新：结构没变就只更新进度条，结构变了才整页重画
 async function refreshDlDyn() {
   if (!document.querySelector('.dl-top')) { if (dlTimer) { clearInterval(dlTimer); dlTimer = null; } return; }
   let d;
   try { d = await api('/api/downloads'); } catch (e) { return; }
-  const inScope = x => (state.dlScope === 'link'
-    ? (x.genre || '').trim() === '链接下载'
-    : (x.genre || '').trim() !== '链接下载');
-  const items = (d.items || []).filter(inScope);
-  // written 按 MB 粒度进签名：分块池下载时 pct 老长时间不动，字节变了也要让队列区动起来
-  const sig = JSON.stringify(items.map(x => [x.path, x.status, x.exists,
-    Math.round((x.written || 0) / 1048576), x.pct, x.frag || 0]));
+  const { items } = dlScopeItems(d);
+  // 结构签名只含任务集合 / 阶段 / 成败：进度怎样涨都不触发整页重画（见 dlStructSig）
+  const sig = dlStructSig(items);
   if (sig !== dlSig) {
     dlSig = sig;
     // 标签合集这一页跟下载进度没关系：以前有任务在跑就每 1.2 秒整页重画一次，
@@ -3551,11 +3576,23 @@ async function refreshDlDyn() {
   }
   dlSig = sig;
   await refreshDlQueue(d);
-  // 卡片上的进度条 / 百分比就地更新
+  // 卡片上的进度条 / 百分比 / 状态字就近更新，不重画整页
   items.forEach(x => {
     if (!(typeof x.status === 'string' && x.status.startsWith('downloading'))) return;
-    const card = document.querySelector(`.dl-card[data-path="${CSS.escape(x.path)}"] .dl-bar i`);
-    if (card) card.style.width = (x.pct || 35) + '%';
+    const escPath = CSS.escape(x.path);
+    const card = document.querySelector(`.dl-card[data-path="${escPath}"]`);
+    if (card) {
+      const bar = card.querySelector('.dl-bar i');
+      if (bar) bar.style.width = (x.pct || 35) + '%';
+      const meta = card.querySelector('.dl-meta');
+      if (meta) meta.textContent = [sizeText(x.size), dlStatusText(x), x.genre].filter(Boolean).join(' · ');
+      const rmeta = card.querySelector('.dl-row-meta');
+      if (rmeta) rmeta.textContent = [sizeText(x.size), dlStatusText(x), x.genre,
+        state.dlFlat ? `📁 ${gFolder(gkey(x))}` : ''].filter(Boolean).join(' · ');
+    }
+    const fTile = document.querySelector(`.dl-tile[data-file="${escPath}"] .dl-tile-sub`);
+    if (fTile) fTile.textContent = [x.exists ? sizeText(x.size || 0) : '未就绪', x.pct ? `${x.pct.toFixed(0)}%` : '下载中',
+      state.dlFlat ? `📁 ${gFolder(gkey(x))}` : ''].filter(Boolean).join(' · ');
   });
   // 队列区就地更新：进度条宽度、百分比、已下字节数、速度——别整块重画（闪烁）
   items.forEach(x => {
@@ -3569,6 +3606,13 @@ async function refreshDlDyn() {
     if (bar) bar.style.width = (pct || 1) + '%';
     const num = row.querySelector('.dlq-num b');
     if (num) num.textContent = live ? (pct ? pct.toFixed(1) + '%' : '…') : '暂停';
+    // 暂停时右侧小字显示「已下 x%」，方块视图是「x%」；这里一起改，免得停在暂停那一刻的数字
+    if (paused) {
+      const sp0 = row.querySelector('.dlq-num span');
+      if (sp0) sp0.textContent = pct ? `已下 ${pct.toFixed(1)}%` : (sp0.textContent || '等继续');
+      const meta0 = row.querySelector('.dlq-tile-meta');
+      if (meta0 && x.total) meta0.textContent = `${sizeText(x.written || 0)} / ${sizeText(x.total)}`;
+    }
     const meta = row.querySelector('.dlq-meta');
     if (meta && (x.total || Array.isArray(x.frag))) {
       const base = meta.textContent.split(' · ')[0] || '';
@@ -3579,7 +3623,7 @@ async function refreshDlDyn() {
     }
     const spd = row.querySelector('.dlq-num span');
     if (spd && live) spd.textContent = [fmtSpeed(x.speed),
-      fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || '连接中';
+      fmtEta(x.eta) ? `剩 ${fmtEta(x.eta)}` : ''].filter(Boolean).join(' · ') || (x.stage === 'merge' ? '拼接中…' : '连接中');
   });
 }
 
@@ -3617,6 +3661,9 @@ function commonTitle(list) {
 
 // ── v335：下载视频标签弹框 + 标签本地合集（第三页面）─────────────────────
 let _dlTagPop = null;
+let _dlTagSeq = 0;
+// 连点打标签按钮时，前一次还在异步读标签库：用序号让它自动作废，并且一次清掉所有残留弹框
+function clearDlTagPops() { document.querySelectorAll('.dl-tagpop').forEach(el => el.remove()); _dlTagPop = null; }
 let _tagLibCache = null;
 function _tagLabel(v) {
   const g = _tagLibCache || { groups: [] };
@@ -3631,11 +3678,13 @@ async function _loadTagLib() {
   try { _tagLibCache = await api('/api/tags'); } catch (e) { _tagLibCache = { groups: [] }; }
   return _tagLibCache;
 }
-function closeDlTagPop() { if (_dlTagPop) { _dlTagPop.remove(); _dlTagPop = null; } }
+function closeDlTagPop() { ++_dlTagSeq; clearDlTagPops(); }
 async function openDlTagPop(x, btn, afterSave) {
   if (!x || !x.path) return;
-  closeDlTagPop();
+  const seq = ++_dlTagSeq;
+  clearDlTagPops();
   const lib = await _loadTagLib();
+  if (seq !== _dlTagSeq) return;
   const allTags = [];
   (lib.groups || []).forEach(g => (g.tags || []).forEach(t => { if (!allTags.some(a => a.value === t.value)) allTags.push(t); }));
   let sel = (x.tags || []).slice();
@@ -3741,7 +3790,8 @@ async function openDlTagPop(x, btn, afterSave) {
   pop.style.top = top + 'px';
 }
 document.addEventListener('click', (ev) => {
-  if (_dlTagPop && !_dlTagPop.contains(ev.target) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn, [data-act="tags"]')) closeDlTagPop();
+  const pops = [...document.querySelectorAll('.dl-tagpop')];
+  if (pops.length && !pops.some(p => p.contains(ev.target)) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn, [data-act="tags"]')) closeDlTagPop();
 }, true);
 
 async function renderTagCollPage(allItems) {
@@ -4825,6 +4875,15 @@ async function renderDownloads() {
   const rootDir = scope === 'link'
     ? String((items[0] || {}).path || '').replace(/[\\/][^\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')
     : '';
+  // 整页重画前先把用户正在粘的链接 / 填的本地目录带走，重画后放回原处，焦点和光标位置也一并还原
+  // （以前 1.2 秒一次的下载进度刷新把整页重写，输入框被新节点替换，打到一半的链接直接没了）
+  const dlKeepInputs = {};
+  ['lkUrl', 'lkfPath'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const on = document.activeElement === el;
+    if (el.value || on) dlKeepInputs[id] = { v: el.value, on, s: el.selectionStart, e: el.selectionEnd };
+  });
   view.innerHTML = `<div class="dl-top"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
     <div class="dl-actions">
     ${searchBar}
@@ -4843,6 +4902,13 @@ async function renderDownloads() {
     + authorBar
     + bodyHtml
     + (scope === 'link' ? lkSitesHtml() : '');
+  Object.keys(dlKeepInputs).forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const k = dlKeepInputs[id];
+    el.value = k.v;
+    if (k.on) { try { el.focus({ preventScroll: true }); el.setSelectionRange(k.s, k.e); } catch (e) {} }
+  });
   // 从详情页跳过来的那一条：滚到它并闪一下（state.dlFocus 4.5 秒后自己失效）
   if (state.dlFocus) {
     const all = [...view.querySelectorAll('[data-path], [data-file]')];
@@ -5614,7 +5680,7 @@ async function renderDownloads() {
   bindDlqRows(document.getElementById('dlqInline'));
   fillRowMeta();
   if (dlTimer) { clearInterval(dlTimer); dlTimer = null; }
-  dlSig = JSON.stringify(items.map(x => [x.path, x.status, x.exists, x.pct > 0]));
+  dlSig = dlStructSig(items);
   if (active) dlTimer = setInterval(refreshDlDyn, 1200);
 }
 
@@ -5631,6 +5697,9 @@ function sideListHtml(v) {
   if (!items.length) return '';
   // 当前正在看的这一集在顺序列表里高亮，免得「播到第几集了」得自己数
   const curCode = String((v && v.code) || '');
+  // 连播开关跟播放器那颗 pcAuto 共用 localStorage.pcAuto，两边状态永远一致
+  let autoOn = true;
+  try { autoOn = localStorage.getItem('pcAuto') !== '0'; } catch (e) {}
   return `<section class="side-block">
     <div class="side-head"><span>${isPlaylist ? '播放清单' : '相关推荐'}</span>${isPlaylist ? `<label class="pl-qwrap" title="整个清单按哪一档清晰度下；某部没有这一档就取它最接近的一档">画质
         <select id="plQuality" class="pl-q">
@@ -5640,7 +5709,7 @@ function sideListHtml(v) {
           <option value="720">720P</option>
           <option value="480">480P</option>
           <option value="360">360P</option>
-        </select></label><button class="mini side-dlall" id="plDlAll" title="把这一整个播放清单都排进下载队列">⬇ 全部下载</button>` : ''}</div>
+        </select></label><button class="mini side-dlall" id="plDlAll" title="把这一整个播放清单都排进下载队列">⬇ 全部下载</button><label class="pl-autowrap" title="连播：这一集播完自动接下一集"><input type="checkbox" id="plAuto"${autoOn ? ' checked' : ''} /> 连播</label><button class="mini pl-more" id="plMore" title="展开显示全部清单">⋯ 更多</button>` : ''}</div>
     <ol class="pl-list">${items.map((it, i) => `<li class="pl-item${String(it.code) === curCode ? ' active' : ''}" data-code="${esc(it.code)}" title="${esc(it.title || '')}">
       <button class="pick pl-pick" data-pick="${esc(it.code)}" title="选择这条"></button>
       <span class="pl-no">${i + 1}</span>
@@ -5651,6 +5720,43 @@ function sideListHtml(v) {
       </div>
     </li>`).join('')}</ol>
   </section>`;
+}
+
+// 清单栏「⋯ 更多」：浮层里按原来的竖排样式展开整份清单。
+// 条目 click 走和横滑条同一条换集路径（带队列 + 起播），close 只做清理。
+function openFullPlaylist(v) {
+  const items = (v && (v.playlist || v.related)) || [];
+  if (!items.length) { toast('这里没有清单'); return; }
+  document.getElementById('plFullMask')?.remove();
+  const host = document.createElement('div');
+  host.id = 'plFullMask';
+  host.className = 'pl-full-mask';
+  host.innerHTML = `<div class="pl-full-box" role="dialog" aria-modal="true">
+    <div class="pl-full-head"><span>播放清单 · ${items.length} 部</span><button class="pl-full-x" id="plFullX" title="关闭">×</button></div>
+    <ol class="pl-list pl-full-list">${items.map((it, i) => `<li class="pl-item${String(it.code) === String(v.code) ? ' active' : ''}" data-code="${esc(it.code)}" title="${esc(it.title || '')}">
+      <span class="pl-no">${i + 1}</span>
+      <div class="pl-thumb">${it.cover ? `<img loading="lazy" src="${esc(imgSrc(it.cover))}" alt="" />` : ''}${it.duration ? `<span class="pl-dur">${esc(it.duration)}</span>` : ''}</div>
+      <div class="pl-txt"><div class="pl-title">${esc(it.title)}</div><div class="pl-meta">${esc(it.subtitle || it.views || '系列影片')}</div></div>
+    </li>`).join('')}</ol>
+  </div>`;
+  document.body.appendChild(host);
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    host.remove();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  host.querySelector('#plFullX').onclick = close;
+  host.addEventListener('click', e => { if (e.target === host) close(); });
+  document.addEventListener('keydown', onKey, true);
+  host.querySelectorAll('.pl-item').forEach(el => {
+    el.onclick = () => {
+      close();
+      openVideo(el.dataset.code, { queue: v._plQueue || v.playlist || [], autoplay: true });
+    };
+  });
+  // 用 setTimeout 而不是 rAF：后台标签页/WebView 里 rAF 会被节流甚至停掉，
+  // 那会让浮层永远停在 opacity:0（DOM 在、看不见）。
+  setTimeout(() => host.classList.add('on'), 0);
 }
 
 function avatarHtml(url, name, extra = '') {
@@ -5831,7 +5937,7 @@ function stageHtml(o) {
   return `<div class="stage" id="stage" data-cover="${esc(cover)}">
           <img class="stage-poster" id="stagePoster" src="${esc(cover)}" alt=""${cover ? '' : ' hidden'} onerror="this.hidden=true" />
           <div class="stage-mask"></div>
-          <video id="detailVideo" preload="none"></video>
+          <video id="detailVideo" preload="none" playsinline webkit-playsinline></video>
           <div class="dm-layer" id="dmLayer" style="display:none"></div>
           <button class="stage-dmbtn" id="pcDm" hidden title="弹幕开关">💬 弹幕开</button>
           <div class="stage-center"><button class="stage-play" id="stagePlay" aria-label="播放">${IC_PLAY}</button></div>
@@ -6060,6 +6166,27 @@ async function openVideo(code, opts) {
       setTimeout(placePeek, 60);
       setTimeout(placePeek, 500);
     }
+    // 清单栏的「连播」开关：跟播放器 pcAuto 共用 localStorage.pcAuto，
+    // 直接点了就走播放器那颗按钮的同一套逻辑（toast + 状态同步 + 事件广播）。
+    const plAuto = document.getElementById('plAuto');
+    if (plAuto) {
+      plAuto.onchange = () => {
+        // 直接点播放器那颗，走它的同一套逻辑（读写 localStorage + 广播 + toast）
+        const btn = document.getElementById('pcAuto');
+        if (btn) btn.click();
+      };
+      // 播放器按钮切过之后把这边同步回来。监听器放模块级变量里，重进播放页时换掉，
+      // 免得每次 openVideo 都往 document 上堆一个指向已销毁 DOM 的监听器。
+      if (window.__plAutoListener) document.removeEventListener('pcautochange', window.__plAutoListener);
+      window.__plAutoListener = ev => {
+        const el = document.getElementById('plAuto');
+        if (el) el.checked = !!ev.detail;
+      };
+      document.addEventListener('pcautochange', window.__plAutoListener);
+    }
+    // 「⋯ 更多」：展开整份清单的浮层，条目多了横滑放不下时用它看全
+    const plMore = document.getElementById('plMore');
+    if (plMore) plMore.onclick = () => openFullPlaylist(v);
     // 「⬇ 全部下载」：把整个播放清单一次性排进下载队列
     const plDlAll = document.getElementById('plDlAll');
     // 画质下拉：选中哪一档，整批就按那一档下；留「清晰度」= 每部各取最高
@@ -6540,6 +6667,11 @@ function syncWatchSide(view) {
   if (!side || !stage || !side.querySelector('.pl-list')) return;
   const fit = () => {
     if (!side.isConnected || !stage.isConnected) return;
+    // 竖屏（或任何 CSS 把栏改成 overflow:visible 的场合）里，栏是「自动高度」的一段流式区块：
+    // 这时再把高度钉成播放器高度，清单就会从盒子里溢出去，压住下面的标签页和相关影片。
+    // 所以这里先问 CSS：只有栏自己会滚（overflow-y 不是 visible）才需要贴高度。
+    const oy = getComputedStyle(side).overflowY;
+    if (oy === 'visible') { side.style.maxHeight = ''; return; }
     const h = stage.offsetHeight || 0;
     side.style.maxHeight = h > 120 ? Math.round(h) + 'px' : '';
   };
@@ -6847,6 +6979,8 @@ function bindStage(v, opts) {
     autoNext = !autoNext;
     try { localStorage.setItem('pcAuto', autoNext ? '1' : '0'); } catch (e2) {}
     syncTools();
+    // 通知清单栏那颗连播开关跟着变（两处共用同一份状态）
+    document.dispatchEvent(new CustomEvent('pcautochange', { detail: autoNext }));
     toast(autoNext ? '连播打开：播完接着下一集' : '连播关掉：播完就停', 2000);
   };
   if (btnSpeed) {
@@ -6984,13 +7118,41 @@ function bindStage(v, opts) {
     });
     else dv.pause();
   };
+  // ── 画面多击：单击显隐进度条 / 双击暂停继续 / 三击全屏 ──
+  // 不用原生 dblclick（会和自定义计数打架，触屏上双击还是缩放）：
+  // 自己数 300ms 内的连击，停手后再统一执行对应次数的动作。
+  let tapCount = 0;
+  let tapTimer = null;
+  let uiManualHideUntil = 0; // 手动点隐后短暂压住 mousemove 唤醒，免得手一挪条又浮出来
   stage.addEventListener('click', e => {
     if (e.target.closest('button') || e.target.closest('.pc') || e.target.closest('.pc-menu') ||
         e.target.closest('.pc-sub') || e.target.closest('select') || e.target.closest('input')) return;
-    // 单击画面 = 播放 / 暂停（用户要的那个「点一下停、再点一下放」）。
-    // 控制条的开合交回自动隐藏：暂停时 pause 监听会把它叫出来，播放时自己沉下去。
-    uiWokeHidden = false;
-    togglePlay();
+    e.preventDefault();
+    tapCount += 1;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => {
+      const n = tapCount;
+      tapCount = 0;
+      if (n === 1) {
+        // 单击 = 显隐进度条（显出来就钉住，2.6s 后不再自己沉下去）
+        if (stage.classList.contains('ui')) {
+          stage.classList.remove('ui');
+          uiPinned = false;
+          clearTimeout(uiTimer);
+          uiManualHideUntil = Date.now() + 900;
+        } else {
+          uiPinned = true;
+          showUI();
+        }
+      } else if (n === 2) {
+        // 双击 = 暂停 / 继续
+        togglePlay();
+      } else if (n >= 3) {
+        // 三击 = 全屏 / 退出全屏
+        if (document.fullscreenElement || stage.classList.contains('pseudofs')) exitFs();
+        else enterFs();
+      }
+    }, 300);
   });
   // 全屏：优先浏览器原生全屏（只留播放器，零杂项）；被拒绝时退回 CSS 铺满
   const fsQ = document.getElementById('fsQuality');
@@ -7043,7 +7205,10 @@ function bindStage(v, opts) {
   // 鼠标一动就解除钉住，回到自动隐藏。这里同时记住「唤醒前条是隐着的」——
   // 点击开合要用它：条沉下去后用户挪鼠标去点画面，mousemove 已把条唤醒，
   // 单看 ui 类会把这次点击误判成「已显示→收起」，条就永远点不开了。
-  const wakeUI = realMove(() => { uiWokeHidden = !stage.classList.contains('ui'); uiPinned = false; showUI(); });
+  const wakeUI = realMove(() => {
+    if (Date.now() < uiManualHideUntil) return; // 手动点隐后的短暂抑制
+    uiWokeHidden = !stage.classList.contains('ui'); uiPinned = false; showUI();
+  });
   stage.addEventListener('mousemove', wakeUI);
   dv.addEventListener('mousemove', wakeUI);
   stage.addEventListener('mousemove', pokeToolsMove);
@@ -7052,7 +7217,7 @@ function bindStage(v, opts) {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     pseudoFs(false);
   };
-  dv.addEventListener('dblclick', e => { e.preventDefault(); document.fullscreenElement ? exitFs() : enterFs(); });
+  // 原生 dblclick 全屏已移除：全屏改由画面三击触发（见上面的连击计数）。
   const fsExitBtn = document.getElementById('fsExit');
   if (fsExitBtn) fsExitBtn.onclick = exitFs;
   fsQ.onchange = () => {
@@ -7899,6 +8064,85 @@ function navRefresh() {
 }
 document.getElementById('reloadBtn').onclick = navRefresh;
 document.getElementById('backBtn').onclick = navBack;
+// ── 系统返回键 / 侧滑返回：交给前端分级处理 ──────────────────────────────
+// 安卓壳的 onBackPressed 先问这里一句，返回 true = 前端已经吃掉这次返回
+// （退了全屏 / 关了浮层 / 关掉播放器 / 站内退了一页），壳就不要再动；
+// 返回 false 才轮到壳自己退出应用。
+// 必须同步返回：evaluateJavascript 拿到 Promise 只会是 "{}"，会被当成没处理。
+window.__sysBack = function () {
+  try {
+    // 1. 视频全屏（原生全屏或 CSS 铺满）→ 先退出全屏
+    const fsStage = document.querySelector('.stage.fs, .stage.pseudofs');
+    if (document.fullscreenElement || fsStage) {
+      const fsBtn = document.getElementById('pcFs');
+      if (fsBtn) { fsBtn.click(); return true; }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (fsStage) {
+        fsStage.classList.remove('fs', 'pseudofs', 'tools-on');
+        document.body.classList.remove('fs-lock');
+      }
+      return true;
+    }
+    // 2. 「整份播放清单」浮层
+    const plFull = document.getElementById('plFullMask');
+    if (plFull) {
+      const x = plFull.querySelector('#plFullX');
+      if (x) x.click();
+      if (plFull.isConnected) plFull.remove();
+      return true;
+    }
+    // 3. 确认框
+    const ask = document.querySelector('.ask-host');
+    if (ask) {
+      const no = ask.querySelector('#askNo');
+      if (no) no.click();
+      if (ask.isConnected) ask.remove();
+      return true;
+    }
+    // 4. 右键菜单 / 下载右键菜单 / 标签浮层
+    if (document.getElementById('cardCtxBox') || document.querySelector('.dl-ctx')) {
+      closeCardCtx();
+      closeDlCtx();
+      return true;
+    }
+    if (document.querySelector('.dl-tagpop')) { closeDlTagPop(); return true; }
+    // 5. 老式播放器浮层
+    const player = document.getElementById('player');
+    if (player && !player.classList.contains('hidden')) {
+      const x = document.getElementById('closePlayer');
+      if (x) x.click();
+      player.classList.add('hidden');
+      return true;
+    }
+    // 6. 本地播放页整页 → 关掉它回上一级
+    const v = document.getElementById('view');
+    if (v && v.querySelector('.watch.watch-solo')) {
+      const back = document.getElementById('stageClose') || document.getElementById('localBack');
+      if (back) { back.click(); return true; }
+      // 按钮还没渲染出来（页面还在拼）→ 直接按站内栈退，别让返回键白按
+      if (navStack.length) { navBack(); return true; }
+      showHome();
+      return true;
+    }
+    // 7. 移动端抽屉
+    if (document.documentElement.classList.contains('mobile-drawer-open')) {
+      const mask = document.getElementById('mobileDrawerMask');
+      if (mask) mask.click();
+      document.documentElement.classList.remove('mobile-drawer-open');
+      return true;
+    }
+    // 8. 站内历史栈
+    if (navStack.length) { navBack(); return true; }
+    // 9. 已经是最外层：回首页比直接退桌面更友好（安卓上再按一次才退）
+    if (navCur && !/^showHome\|/.test(navCur.key)) {
+      showHome();
+      return true;
+    }
+  } catch (e) {}
+  return false;
+};
 document.addEventListener('keydown', e => {
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navBack(); }
   else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navForward(); }
