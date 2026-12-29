@@ -525,9 +525,10 @@ html[data-theme="light"] .section h2 > .sec-more:hover { background:#e0e0ea; col
 
 /* ── 卡片（照原站 horizontal-card：16:9 缩略图，时长在左上，标题 14px 白粗，副标题灰 12px） ── */
 
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(186px,1fr)); gap:16px 15px; }
+/* 卡片网格按容器宽度自适应列数，不再写死 4/3/2/1 列 */
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%, 186px),1fr)); gap:16px 15px; }
 
-.grid-4 { grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px 15px; }
+.grid-4 { grid-template-columns:repeat(auto-fill,minmax(min(100%, 186px),1fr)); gap:18px 15px; }
 
 .card { background:transparent; border:0; border-radius:0; overflow:visible; cursor:pointer; }
 
@@ -543,7 +544,7 @@ html[data-theme="light"] .section h2 > .sec-more:hover { background:#e0e0ea; col
 
 .thumb.portrait { aspect-ratio:2/3; }
 
-.grid:has(.thumb.portrait) { grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); }
+.grid:has(.thumb.portrait) { grid-template-columns:repeat(auto-fill,minmax(min(100%, 140px),1fr)); }
 
 .duration { position:absolute; left:7px; top:3px; right:auto; bottom:auto; background:transparent; padding:0; border-radius:0; font-size:calc(12px * var(--ui-fs, 1)); color:#fff; text-shadow:#000 1px 0 10px; }
 
@@ -888,7 +889,7 @@ html[data-theme="light"] .dl-group .dl-rows-in-group .dl-row { background: #f3f3
 
 /* 方块视图：仿资源管理器「大图标」，每位作者一个文件夹方块 */
 
-.dl-tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:24px 22px; margin:18px 0 30px; }
+.dl-tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr)); gap:24px 22px; margin:18px 0 30px; }
 
 .dl-tile { position:relative; cursor:pointer; text-align:center; }
 
@@ -975,7 +976,7 @@ html[data-theme="light"] .dl-tile-vsw button.on { background: var(--accent); bor
 
 .dl-ghead .mini { margin-left:auto; padding:4px 9px; font-size:calc(12px * var(--ui-fs, 1)); }
 
-.dl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:16px; }
+.dl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr)); gap:16px; }
 
 .dl-card { background:var(--panel); border:1px solid #262626; border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
 
@@ -1115,31 +1116,36 @@ html[data-theme="light"] .pl-grip:hover { background:#00000014; }
    —— 第 1 行：播放器 + 右侧信息栏（标题/路径/那排按钮/参数）；
       第 2 行：播放清单，紧贴播放器下沿、通栏往右铺（原来它横着占的那条空间还是它的）。
    播放器高度按宽度算，清单吃掉剩下的高度，条目多了在清单自己里面滚。 */
-.watch.watch-solo { grid-template-columns:minmax(0,1fr) min(var(--pl-side, 396px), 42%);
-  grid-template-rows:auto minmax(0, 1fr); column-gap:26px; row-gap:0; align-items:start;
-  /* 真正能用的一屏高度 = 视口 - 顶栏 56 - .view 上边距 22 - 下边距 12 */
+.watch.watch-solo { grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto auto auto; column-gap:0; row-gap:0; align-items:start;
   --solo-avail:calc(var(--vh, 100vh) - 90px);
-  flex:1 1 auto; min-height:0; height:auto; }
+  flex:0 0 auto; min-height:0; height:auto; }
 /* 播放页不留底部那 70px 空白，整页交给 flex 一屏排满，页面自己不出滚动条，
    否则钉好的整屏还能被拖着滚一点，看着像"跟着往下" */
-.view:has(> .watch.watch-solo) { display:flex; flex-direction:column; overflow:hidden;
+.view:has(> .watch.watch-solo) { display:block; overflow-y:auto;
   min-height:0; padding-bottom:12px; }
 .watch-solo > .watch-main { grid-column:1; grid-row:1; min-width:0; display:flex; justify-content:center; }
 /* 播放器最多占视口高约 2/3，剩下的高度留给下面的清单；超出就上下留黑边（video 是 contain） */
-.watch-solo > .watch-main .stage:not(.pl-fit) { max-height:calc(var(--solo-avail) * 0.66);
-  max-width:calc(var(--solo-avail) * 1.17); }
+.watch-solo > .watch-main .stage:not(.pl-fit) { max-height:calc(var(--vh, 100vh) * 0.56);
+  max-width:100%; }
+/* 按视频真实比例自适应：同时按视口高度夹住宽度，竖屏 / 高比例片子也不会把播放器撑出窗口 */
+.stage.auto-ar:not(.fs):not(.pseudofs) {
+  width:min(100%, calc(var(--vh, 100vh) * 0.72 * var(--stage-ar, 1.7778)));
+  max-width:100%; max-height:calc(var(--vh, 100vh) * 0.72); height:auto;
+  aspect-ratio:var(--stage-ar, 16/9);
+  margin-inline:auto;
+}
 /* 右栏跟播放器一样钉在第一行，自己能滚，别把第一行撑高把清单顶出去
    （用 #soloSide 压过下面 .watch.watch-solo .solo-side 的 position:static/max-height:none） */
-.watch.watch-solo > #soloSide { grid-column:2; grid-row:1; position:static; top:auto;
-  max-height:min(calc(var(--vh, 100vh) - 12px), calc(var(--solo-avail) * 0.78)); align-self:start;
-  overflow-y:auto; overflow-x:hidden; padding-right:6px; }
-.watch-solo > #soloQhost { grid-column:1 / -1; grid-row:2; min-width:0; min-height:140px;
+.watch.watch-solo > #soloSide { grid-column:1; grid-row:2; position:static; top:auto;
+  max-height:none; align-self:stretch; overflow:visible; overflow-x:hidden; padding-right:6px; }
+.watch-solo > #soloQhost { grid-column:1; grid-row:3; min-width:0; min-height:140px;
   align-self:stretch; display:flex; flex-direction:column; }
-.watch-solo > #soloQhost > .solo-qbar { flex:1 1 auto; min-height:0; display:flex;
+.watch-solo > #soloQhost > .solo-qbar { flex:0 0 auto; min-height:0; display:flex;
   flex-direction:column; margin-top:8px; }
 .watch-solo > #soloQhost > .solo-qbar.shut { flex:0 0 auto; }
-/* 清单自己滚，别把播放器顶出去 */
-.watch-solo > #soloQhost .solo-qlist { flex:1 1 auto; min-height:0; max-height:none; }
+/* 清单按内容排，条目多到自己内部滚，别把整页拖得无限长 */
+.watch-solo > #soloQhost .solo-qlist { flex:0 0 auto; min-height:0; max-height:clamp(320px, 55vh, 760px); }
 .solo-qbar { margin-top: 14px; background:#1c1c1c; border-radius:8px; overflow:hidden; }
 .solo-qhead { display:flex; align-items:center; gap:10px; padding:9px 12px; background:#242424; }
 .solo-qhead .solo-qtitle { font-size:calc(13px * var(--ui-fs, 1)); font-weight:700; color:#fff; }
@@ -1239,10 +1245,10 @@ html[data-theme="light"] .watch.watch-solo .solo-side::-webkit-scrollbar-thumb {
   .watch.watch-solo { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto auto;
     height:auto; }
   .watch-solo > .watch-main { grid-column:1; grid-row:1; }
-  .watch-solo > #soloQhost { grid-column:1; grid-row:2; }
-  .watch-solo > #soloQhost .solo-qlist { max-height:clamp(320px, calc(100vh - 440px), 760px); }
-  .watch.watch-solo .solo-side { grid-column:1; grid-row:3; position:static; max-height:none;
+  .watch.watch-solo > #soloSide { grid-column:1; grid-row:2; position:static; max-height:none;
     overflow:visible; padding-right:0; }
+  .watch-solo > #soloQhost { grid-column:1; grid-row:3; }
+  .watch-solo > #soloQhost .solo-qlist { max-height:clamp(320px, calc(100vh - 440px), 760px); }
 }
 
 .watch.watch-solo .solo-side .watch-title { margin-top:0; font-size:calc(17px * var(--ui-fs, 1)); line-height:calc(26px * var(--ui-fs, 1)); }
@@ -1501,9 +1507,27 @@ html[data-theme="light"] .tab-hint:hover { color:#0e0e14; background:#ffffffee; 
 
 .side-block { background:#1c1c1c; border-radius:6px; overflow:hidden; }
 
-.side-head { background:#242424; color:#fff; font-size:calc(13px * var(--ui-fs, 1)); font-weight:700; padding:11px 12px; display:flex; align-items:center; gap:10px; }
+.side-head { background:#242424; color:#fff; font-size:calc(13px * var(--ui-fs, 1)); font-weight:700; padding:11px 12px; display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
 
 .side-head > span { margin-right:auto; }
+/* 清单工具行：连播开关 + 更多按钮（和播放器 pcAuto 共用同一份状态） */
+.pl-autowrap { display:inline-flex; align-items:center; gap:4px; font-size:calc(11.5px * var(--ui-fs,1)); color:#cfcfcf; cursor:pointer; white-space:nowrap; user-select:none; }
+.pl-autowrap input { accent-color:var(--accent); width:14px; height:14px; margin:0; cursor:pointer; }
+.side-head .pl-more { white-space:nowrap; }
+html[data-theme="light"] .pl-autowrap { color:#444; }
+
+/* ── 「⋯ 更多」整份清单浮层：复用 ask-host 的遮罩观感，竖排展开清单 ── */
+.pl-full-mask { position:fixed; inset:0; z-index:var(--z-modal, 9000); background:#000000b0; display:grid; place-items:center; padding:20px; opacity:0; transition:opacity .15s; }
+.pl-full-mask.on { opacity:1; }
+.pl-full-box { width:min(720px, 94vw); max-height:84vh; display:flex; flex-direction:column; background:#202020; border:1px solid #ffffff17; border-radius:12px; box-shadow:0 20px 70px #000a; overflow:hidden; }
+.pl-full-head { display:flex; align-items:center; gap:12px; padding:12px 16px; background:#282828; font-size:calc(14px * var(--ui-fs,1)); font-weight:700; color:#fff; }
+.pl-full-head span { margin-right:auto; }
+.pl-full-x { border:0; background:#ffffff12; color:#fff; width:30px; height:30px; border-radius:8px; font-size:19px; cursor:pointer; line-height:1; }
+.pl-full-x:hover { background:#ffffff26; }
+.pl-full-list { max-height:none; overflow-y:auto; flex:1; padding:8px 10px; }
+html[data-theme="light"] .pl-full-box { background:#fff; border-color:#e2e2ea; }
+html[data-theme="light"] .pl-full-head { background:#f0f0f5; color:#1b1b21; }
+html[data-theme="light"] .pl-full-x { background:#0000000d; color:#1b1b21; }
 
 .side-dlall { font-size:calc(12px * var(--ui-fs, 1)); padding:4px 9px; }
 /* 播放清单抬头：画质下拉 + 全部下载 挨着排 */
@@ -1606,35 +1630,31 @@ html[data-theme="light"] .pl-qwrap .pl-q:hover { border-color:#b8b8c4; }
 .stage-poster.dim { opacity:.16; filter:blur(3px); }
 /* 本地片没有封面时这张图压根不该渲染：浏览器画 src="" 会出一个破图图标 */
 .stage-poster[hidden] { display:none !important; }
-/* 播放器被拖成非 16:9（.pl-fit）时，画面只排在控制条上面这块，条不再压人 */
-/* 画面：铺满「除了控制条之外」的那块（cover 按比例放大，多余边缘裁掉），
-   这样拖动改出来的任何比例都不会留黑边，也不会被控制条压住。 */
-/* 画面铺满整块：拖动改出来的任何比例都填满，左右下都不留黑边。
-   控制条浮在画面下沿（靠它自己的渐变底，不再从画面里扣高度），
-   想要完整不裁就点控制条上的「铺满 / 适应」切到 contain。 */
-.stage.pl-fit:not(.fs):not(.pseudofs) video {
+/* 画面：铺满（cover）/ 适应（contain）。
+   以前这套规则只挂在 .pl-fit 上，而 .pl-fit 只在手动拖过播放器高度时才加，
+   所以默认 16:9 和全屏下点「铺满 / 适应」只换按钮文字、画面纹丝不动。
+   现在统一由 .fit-contain 决定，任何比例、任何全屏状态都真正生效。 */
+.stage:not(.fit-contain) video {
   height:100%;
   object-fit:cover;
 }
-/* 适应模式：画面在「整块」里等比放下（不在底部给控制条留一条黑带，
-   控制条本来就有渐变底，浮在画面上看得清）。 */
-.stage.pl-fit.fit-contain:not(.fs):not(.pseudofs) video {
+.stage.fit-contain video {
   height:100%;
   object-fit:contain;
 }
-/* 海报仍然铺满整块（含控制条后面那截），当画面没出来时的底 */
+/* 播放器被拖成非 16:9（.pl-fit）时，画面只排在控制条上面这块，条不再压人 */
 /* 只有大播放键要躲开控制条；角标和关闭键必须钉死在左上 / 右上，
    之前把它们也带上 bottom 会把元素拉成整条，flex 居中后角标跑到画面中间去。 */
 .stage.pl-fit:not(.fs):not(.pseudofs) .stage-center { bottom:var(--pc-reserve, 0px); }
 .stage.pl-fit:not(.fs):not(.pseudofs) .stage-center { height:calc(100% - var(--pc-reserve, 0px)); }
 .stage.pl-fit:not(.fs):not(.pseudofs) .stage-meta,
 .stage.pl-fit:not(.fs):not(.pseudofs) .stage-close { bottom:auto; }
-/* 海报跟 video 抢的是同一块地方，铺满模式下也得是整块 */
-.stage.pl-fit:not(.fs):not(.pseudofs) .stage-poster {
+/* 海报跟 video 抢的是同一块地方，填充模式也要一致（画面没出来时当底） */
+.stage:not(.fit-contain) .stage-poster {
   height:100%;
   object-fit:cover;
 }
-.stage.pl-fit.fit-contain:not(.fs):not(.pseudofs) .stage-poster {
+.stage.fit-contain .stage-poster {
   height:100%;
   object-fit:contain;
 }
@@ -1643,9 +1663,9 @@ html[data-theme="light"] .pl-qwrap .pl-q:hover { border-color:#b8b8c4; }
 
 .stage-mask { position:absolute; inset:0; background:radial-gradient(120% 90% at 50% 40%, #0000 30%, #0009 100%); pointer-events:none; z-index:2; }
 
-.stage video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:transparent; z-index:1; visibility:hidden; }
+.stage video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:transparent; z-index:1; opacity:0; }
 
-.stage.ready video { visibility:visible; }
+.stage.ready video { visibility:visible; opacity:1; }
 
 .stage video::-webkit-media-controls-panel { background:linear-gradient(#0000,#000a); }
 
@@ -1773,7 +1793,13 @@ body.fs-lock { overflow:hidden; }
 
    进度条就永远沉不下去，看着像卡住了。 */
 
-.stage.ui .pc, .stage.paused .pc { opacity:1; pointer-events:auto; }
+/* 暂停时单击画面把控制条收起来：中间大播放键、左上角画质/提示、右上角关闭、全屏工具条
+   全部一起藏，画面只剩视频本身；再单击画面一起回来（''ui'' 类由 showUI / pause 事件加回）。 */
+.stage.paused:not(.ui) .stage-center,
+.stage.paused:not(.ui) .stage-meta,
+.stage.paused:not(.ui) .stage-close,
+.stage.paused:not(.ui) .stage-tools { opacity:0; visibility:hidden; pointer-events:none; }
+.stage.ui .pc { opacity:1; pointer-events:auto; }
 
 .pc svg { width:1.32em; height:1.32em; }
 
@@ -1804,7 +1830,7 @@ body.fs-lock { overflow:hidden; }
 
 .pc-grow { flex:1; }
 
-.pc-jump { display:flex; align-items:center; justify-content:center; margin:0 auto; border:1px solid #ffffff33; border-radius:.5em; overflow:hidden; flex:1 1 auto; min-width:0; max-width:36em; }
+.pc-jump { display:flex; align-items:center; justify-content:center; margin:0 auto; border:1px solid #ffffff33; border-radius:.5em; overflow:hidden; flex:1 1 auto; min-width:max-content; max-width:36em; }
 
 .pc-jump button { font:inherit; background:none; border:0; color:#fff; padding:.15em .78em; line-height:1.55; cursor:pointer; font-size:1em; white-space:nowrap; }
 
@@ -2023,7 +2049,7 @@ html[data-theme="light"] .dl-ctx-i.on { color: #0f7a68; }
 .stage.fs .pc-sub, .stage.pseudofs .pc-sub { bottom:78px; right:206px; }
 
 /* 播放器窄的时候：跳转条整条挪到第二行，音量滑条收起（静音键还在） */
-@container (max-width: 780px) {
+@container (max-width: 1180px) {
   .pc-row { flex-wrap:wrap; row-gap:.24em; }
   /* 跳转条自己占满第二行；原来 .pc-jump 的 margin:0 auto 是给单行居中用的，
      换行后它会把后面的按钮全带偏，这里显式归零 */
@@ -2146,7 +2172,7 @@ html[data-theme="light"] .grow::placeholder { color:#9a9aa6; }
   .stage:not(.fs):not(.pseudofs):not(.pl-fit) { aspect-ratio:21 / 9; }
 }
 
-@media (max-width:1300px) { .watch { grid-template-columns:minmax(0,1fr) min(var(--pl-side, 396px), 340px); } .grid-4 { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (max-width:1300px) { .watch { grid-template-columns:minmax(0,1fr) min(var(--pl-side, 396px), 340px); } .grid-4 { grid-template-columns:repeat(auto-fill,minmax(min(100%, 186px),1fr)); } }
 
 /* 窄窗：右栏里装着播放清单（选集）时不能退成单列 —— 单列会把它排到整页最底下
    （实测窗口 1135 宽时 .watch-side 的 top 是 5107px，等于看不见）。
@@ -2194,7 +2220,63 @@ html[data-theme="light"] .grow::placeholder { color:#9a9aa6; }
 .watch.side-shut:has(.watch-side .pl-list) { grid-template-columns:minmax(0, 1fr); }
 .watch.watch-solo.side-shut:has(.solo-side) { grid-template-columns:minmax(0, 1fr); }
 
-@media (max-width:900px) { .sidebar { width:var(--side-w,168px); flex-basis:var(--side-w,168px); } .grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (orientation: portrait) {
+  /* ══ 竖屏：在线播放页的「播放清单」不再贴着播放器右侧，改成通栏插在
+     信息区里「标签」和「相关影片」中间。
+     做法：把 .watch-info 用 display:contents 打散，让它的子元素和 .watch-side
+     一起成为 .watch 的 flex item，再用 order 精确排位；横屏完全不受影响。 */
+    /* align-items:stretch 必加：.watch 原有 align-items:start 在 flex column 下
+       会让播放器/清单按内容收缩宽度（stage 全是绝对定位子元素 → 塌成 0 宽 0 高）。 */
+    .watch:not(.watch-solo) { display:flex; flex-direction:column; align-items:stretch; gap:0; }
+    .watch:not(.watch-solo) > .watch-info { display:contents; }
+    .watch:not(.watch-solo) > .watch-main { order:1; }
+    .watch:not(.watch-solo) > .watch-info > .watch-title { order:2; }
+    .watch:not(.watch-solo) > .watch-info > .watch-byline { order:3; }
+    .watch:not(.watch-solo) > .watch-info > .watch-actions { order:4; }
+    .watch:not(.watch-solo) > .watch-info > #savePanel { order:5; }
+    .watch:not(.watch-solo) > .watch-info > .desc-panel { order:6; }
+    .watch:not(.watch-solo) > .watch-info > .watch-tags { order:7; }
+    .watch:not(.watch-solo) > .watch-side {
+      order:8; width:100%; align-self:stretch; position:static; top:auto;
+      contain:none; max-height:none; overflow:visible; margin:6px 0 18px;
+    }
+    /* 安卓 WebView(Chrome 101) 不支持 :has()，上面那条不带 :has() 的负责排位；
+       支持 :has() 的浏览器里，1180 断点的 .watch:has(.watch-side .pl-list) > .watch-side
+       会把 contain:size 盖过来，这条同权重写在后面把它按回去，否则清单内容不渲染。 */
+    .watch:not(.watch-solo)[data-has-side="1"] > .watch-side,
+    .watch:not(.watch-solo):has(.watch-side .pl-list) > .watch-side { contain:none; max-height:none; overflow:visible; }
+    /* 播放清单改成横向滑动条：只占一行、左右滑，不再竖着堆一叠把下面的相关影片顶走。 */
+    .watch:not(.watch-solo) > .watch-side .side-head { flex-wrap:wrap; }
+    /* 竖屏工具行：标题和「更多」同一行（更多钉在右上角），画质/下载/连播整体换到第二行。
+       ::before 用 flex-basis:100% 当换行符，压在 order:2 的工具项前面。 */
+    .watch:not(.watch-solo) > .watch-side .side-head > span { order:0; margin-right:0; }
+    .watch:not(.watch-solo) > .watch-side .pl-more { order:1; margin-left:auto; }
+    .watch:not(.watch-solo) > .watch-side .pl-qwrap,
+    .watch:not(.watch-solo) > .watch-side .side-dlall,
+    .watch:not(.watch-solo) > .watch-side .pl-autowrap { order:2; }
+    .watch:not(.watch-solo) > .watch-side .side-head::before { content:""; flex-basis:100%; height:0; order:2; }
+    .watch:not(.watch-solo) > .watch-side .pl-list {
+      display:flex; flex-direction:row; gap:10px; overflow-x:auto; overflow-y:hidden;
+      max-height:none; padding:8px 10px 12px; scroll-snap-type:x proximity;
+      -webkit-overflow-scrolling:touch;
+    }
+    .watch:not(.watch-solo) > .watch-side .pl-item {
+      flex:0 0 168px; width:168px; flex-direction:column; align-items:stretch;
+      gap:6px; padding:6px; scroll-snap-align:start;
+    }
+    .watch:not(.watch-solo) > .watch-side .pl-item .pl-no { display:none; }
+    /* display:block 必加：@media(max-width:820px) 里 `.watch:has(.watch-side .pl-list)
+       .pl-thumb{display:none}` 在窄屏把缩略图藏了（新 WebView 支持 :has），
+       竖屏横滑条要显式恢复，否则清单只剩文字没有预览图。 */
+    .watch:not(.watch-solo) > .watch-side .pl-item .pl-thumb { flex:0 0 auto; width:100%; display:block; }
+    .watch:not(.watch-solo) > .watch-side .pl-item .pl-txt { width:100%; }
+    .watch:not(.watch-solo) > .watch-info > .tabbar { order:9; }
+    .watch:not(.watch-solo) > .watch-info > #tab-related { order:10; }
+    .watch:not(.watch-solo) > .watch-info > #tab-comments { order:11; }
+    .watch:not(.watch-solo) > .side-peek { display:none; }
+}
+
+@media (max-width:900px) { .sidebar { width:var(--side-w,168px); flex-basis:var(--side-w,168px); } .grid-4 { grid-template-columns:repeat(auto-fill,minmax(min(100%, 186px),1fr)); } }
 
 /* 头像统一：字母底 + 图片覆盖，图片是 1x1 占位图时由 JS 摘掉 */
 
@@ -3350,6 +3432,9 @@ html[data-theme="light"] .sub-artist img { background: #ececf2; }
 
 .ask-body b { color: var(--text); font-weight: 600; }
 
+.ask-quality { background: var(--bg-2, #1e1e2e); color: var(--text); border: 1px solid var(--line, #ffffff22); border-radius: 5px; padding: 2px 6px; font-size: inherit; vertical-align: middle; }
+html[data-theme="light"] .ask-quality { background: #fff; border-color: #00000033; }
+
 .ask-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 
 .ask-host-pop .ask-actions { margin-top: 11px; }
@@ -3825,7 +3910,7 @@ html[data-theme="light"] .site-add input { background:#fff; border-color:#d8d8e2
 
 .cs-toggles { display:flex; gap:10px; margin:8px 0; }
 
-.cs-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:14px; margin-top:14px; }
+.cs-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr)); gap:14px; margin-top:14px; }
 
 .cs-tile { background:var(--card,#1c1c24); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
 
@@ -4295,3 +4380,84 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-mk-tags .dl-tagchip { cursor: pointer; }
 @media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
 @media (max-width: 900px) { .tcf-body, .tc-picks { grid-template-columns: 1fr; } .tcf-body > .tcf-col .tc-pick { border-right: 0; padding-right: 0; } }
+
+/* v410 搜索页筛选栏（原站搜索页那一排控件） */
+.sfbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; margin:2px 0 14px; }
+.sf-pop { position:relative; }
+.sf-genre { background:transparent; border:0; color:var(--text); font-size:calc(19px * var(--ui-fs, 1)); font-weight:700; padding:4px 2px; cursor:pointer; white-space:nowrap; }
+.sf-genre i { font-style:normal; font-size:11px; color:var(--dim); margin-left:2px; }
+.sf-genre:hover { color:var(--accent-soft); }
+.sf-btn { background:var(--panel2); color:var(--text); border:1px solid #303030; border-radius:6px; padding:6px 10px; font-size:calc(12.5px * var(--ui-fs, 1)); cursor:pointer; white-space:nowrap; line-height:1.35; }
+.sf-btn:hover { border-color:#3d3d3d; background:#2a2a2a; }
+.sf-btn.on { border-color:var(--accent); color:#ff8095; }
+.sf-menu { position:absolute; top:calc(100% + 6px); left:0; min-width:150px; max-height:min(60vh, 420px); overflow-y:auto; background:#1c1c1c; border:1px solid #333; border-radius:8px; padding:4px; box-shadow:0 10px 28px #000a; display:flex; flex-direction:column; z-index:60; }
+.sf-menu.hidden { display:none; }
+.sf-mi { background:transparent; border:0; color:var(--text); text-align:left; padding:7px 10px; border-radius:5px; cursor:pointer; font-size:calc(12.5px * var(--ui-fs, 1)); white-space:nowrap; }
+.sf-mi:hover { background:#2e2e2e; }
+.sf-mi.on { background:var(--accent); color:#fff; }
+.sf-datemenu { min-width:220px; }
+.sf-sep { height:1px; background:#333; margin:4px 2px; }
+.sf-datepick { display:flex; gap:6px; padding:4px 6px; }
+.sf-datepick select { flex:1 1 0; min-width:0; background:#242424; color:var(--text); border:1px solid #3a3a3a; border-radius:5px; padding:5px 6px; font-size:calc(12px * var(--ui-fs, 1)); cursor:pointer; }
+.sf-apply { background:var(--accent); color:#fff; border:0; border-radius:5px; padding:7px 10px; margin:4px 6px 2px; cursor:pointer; font-size:calc(12.5px * var(--ui-fs, 1)); font-weight:600; }
+.sf-apply:hover { filter:brightness(1.1); }
+.sf-search { flex:1 1 200px; min-width:150px; display:flex; align-items:center; border:1px solid #303030; border-radius:6px; overflow:hidden; background:var(--panel); }
+.sf-search:focus-within { border-color:var(--accent); }
+.sf-search input { flex:1 1 auto; min-width:0; background:transparent; border:0; outline:none; color:var(--text); padding:7px 10px; font-size:calc(13px * var(--ui-fs, 1)); }
+.sf-search button { background:transparent; border:0; color:var(--dim); cursor:pointer; padding:6px 9px; font-size:14px; }
+.sf-search button:hover { color:var(--accent-soft); }
+.sf-artist { margin-left:auto; }
+.sf-artist.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+.sf-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; margin:-4px 0 12px; }
+.agrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(148px, 1fr)); gap:16px 12px; }
+.acard { border:1px solid var(--line); border-radius:8px; background:var(--panel); cursor:pointer; overflow:hidden; transition:border-color .12s, transform .12s; }
+.acard:hover { border-color:var(--accent); transform:translateY(-1px); }
+.acard-av { position:relative; aspect-ratio:1 / 1; background:#1f1f1f; overflow:hidden; }
+.acard-ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:34px; font-weight:700; color:#6f6f78; background:#262626; }
+.acard-av img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; display:block; }
+.acard-b { padding:8px 9px 9px; }
+.acard-name { font-weight:700; font-size:calc(13px * var(--ui-fs, 1)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.acard-cnt { color:var(--dim); font-size:calc(11.5px * var(--ui-fs, 1)); margin-top:2px; }
+html[data-theme="light"] .sf-btn { background:#fff; border-color:#dcdce5; color:#33333c; }
+html[data-theme="light"] .sf-btn:hover { background:#ececf2; }
+html[data-theme="light"] .sf-btn.on { border-color:var(--accent); color:#b0102e; }
+html[data-theme="light"] .sf-genre { color:#1b1b21; }
+html[data-theme="light"] .sf-menu { background:#fff; border-color:#dcdce5; box-shadow:0 10px 24px #00000022; }
+html[data-theme="light"] .sf-mi { color:#33333c; }
+html[data-theme="light"] .sf-mi:hover { background:#ececf2; }
+html[data-theme="light"] .sf-mi.on { background:var(--accent); color:#fff; }
+html[data-theme="light"] .sf-sep { background:#e2e2ea; }
+html[data-theme="light"] .sf-datepick select { background:#f4f4f8; color:#1b1b21; border-color:#d4d4dc; }
+html[data-theme="light"] .sf-search { background:#fff; border-color:#dcdce5; }
+html[data-theme="light"] .sf-search input { color:#1b1b21; }
+html[data-theme="light"] .acard { background:#fff; border-color:#e4e4ec; }
+html[data-theme="light"] .acard-av { background:#e8e8f0; }
+html[data-theme="light"] .acard-ph { background:#e8e8f0; color:#8a8a96; }
+html[data-theme="light"] .acard-cnt { color:#666674; }
+
+/* 卡片预览图上的已下载角标：左下角，不挡左上时长和右上收藏 */
+.dl-mark { position:absolute; left:6px; bottom:6px; z-index:2; padding:2px 7px; border-radius:4px; font-size:calc(11px * var(--ui-fs, 1)); font-weight:700; line-height:1.4; color:#fff; background:#0f8a3cdd; box-shadow:0 1px 6px #0008; pointer-events:none; }
+.dl-mark.busy { background:#c47a08dd; }
+html[data-theme="light"] .dl-mark { background:#0f8a3ce8; }
+
+.tc-coll-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tc-types{margin:8px 0 12px}
+.tc-toprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.tc-toprow .tc-types{margin:0}
+.tc-toprow .tc-coll-actions{flex-wrap:nowrap}
+/* v470 合集名字搜索栏：夹在类型胶囊和视图按钮之间，靠右贴近视图按钮 */
+.tc-toprow .tc-coll-search{display:flex;align-items:center;position:relative;flex:1 1 160px;min-width:150px;max-width:360px;margin-left:auto}
+.tc-coll-search input{width:100%;height:30px;box-sizing:border-box;padding:0 30px 0 30px;border-radius:8px;border:1px solid rgba(128,128,128,.38);background:rgba(128,128,128,.12);color:var(--text,#eee);font-size:calc(12.5px * var(--ui-fs,1));outline:none}
+.tc-coll-search input:focus{border-color:var(--accent,#e23c52);background:rgba(128,128,128,.2)}
+.tc-coll-search input::placeholder{color:var(--muted,#999);opacity:.9}
+.tc-coll-search input[type=search]::-webkit-search-cancel-button{display:none}
+.tc-coll-qico{position:absolute;left:9px;top:50%;transform:translateY(-50%);pointer-events:none;font-size:12px;opacity:.75;line-height:1}
+.tc-coll-qclear{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:22px;height:22px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted,#999);cursor:pointer;font-size:13px;line-height:22px;text-align:center}
+.tc-coll-qclear:hover{background:rgba(128,128,128,.22);color:var(--text,#eee)}
+.tc-coll-qclear[hidden]{display:none}
+.tc-coll-hide{display:none !important}
+.tc-toprow .dl-type.tc-coll-zero{opacity:.45}
+.tc-coll-nores{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:22px 12px}
+.tc-coll-nores b{color:#6cf}
+html[data-theme="light"] .tc-coll-search input{background:#fff;border-color:#d4d4dc;color:#1b1b21}
+html[data-theme="light"] .tc-coll-qclear:hover{background:#00000012;color:#1b1b21}

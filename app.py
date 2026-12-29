@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 import urllib.parse
-from urllib.parse import quote, unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse, parse_qs
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -39,7 +39,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v390"
+APP_VER = "v471"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -480,8 +480,10 @@ def save_state() -> None:
     (DATA_DIR / "history.json").write_text(
         json.dumps(_state["history"][:500], ensure_ascii=False), "utf-8")
     try:
+        # 以前这里只留最近 300 条：超过 300 条后一保存/重启，老记录的 code/作者/封面就丢了，
+        # 磁盘文件还在却被目录扫描成「未归类」的孤儿（code 空、原站也认不出已下载）。全部保留。
         slim = [{k: v for k, v in d.items() if k not in ("size", "exists", "queue", "status")}
-                for d in _state["downloads"][:300]]
+                for d in _state["downloads"]]
         (DATA_DIR / "downloads.json").write_text(
             json.dumps(slim, ensure_ascii=False), "utf-8")
         loc = _state.get("local") or {}
@@ -511,6 +513,16 @@ def _host(url: str) -> str:
         return urlparse(url).netloc
     except Exception:
         return ""
+
+
+def _is_bili_url(url: str) -> bool:
+    """是不是 B 站链接（bilibili.com / b23.tv 短链 / bili2233 等）。"""
+    try:
+        h = (urlparse(str(url or "")).hostname or "").lower()
+    except Exception:
+        return False
+    return bool(h) and any(h == d or h.endswith("." + d) for d in
+                           ("bilibili.com", "bilibili.tv", "b23.tv", "bili2233.cn"))
 
 
 # pythonw 没有控制台，直接起 curl.exe（控制台程序）时系统会给它新分配一个 conhost，
@@ -1156,6 +1168,58 @@ def parse_cards(html: str, selector: str, limit: int = 240) -> list[dict[str, An
 CARD_SEL = ("div.horizontal-card, div.video-item-container, div[class*=playlist-hover-wrap], "
             "a[class*=home-rows-videos-div], div[class*=home-rows-videos-div]")
 
+_PL_UP_CACHE: dict[str, tuple[float, dict[str, dict]]] = {}
+
+
+def _expand_playlist(html: str, playlist: list[dict], base_url: str = "") -> list[dict]:
+    """站点播放清单首屏只渲染约 41 条，完整顺序藏在 watch 页 JS 的 allIds 里。
+    滚动时靠 /video/load-playlist-chunk 补，那个 AJAX 常被维护页挡住；
+    这里直接读 allIds，缺的卡片从作者上传页（单页就列全）补，再按 allIds 重排。"""
+    m = re.search(r"let\s+allIds\s*=\s*\[([^\]]*)\]", html or "")
+    if not m:
+        return playlist
+    all_ids = [x.strip().strip("\"'") for x in m.group(1).split(",") if x.strip()]
+    all_ids = [x for x in all_ids if x.isdigit()]
+    if len(all_ids) <= len(playlist):
+        return playlist
+    have = {str(c.get("code")) for c in playlist}
+    missing = [cid for cid in all_ids if cid not in have]
+    if not missing:
+        return playlist
+    missing_set = set(missing)
+    by_code = {str(c.get("code")): c for c in playlist}
+
+    # 作者上传页：单页通常列全该作者所有视频，一次请求补齐缺的那几条
+    um = re.search(r"/user/(\d+)/uploaded", html or "")
+    if um:
+        uid = um.group(1)
+        now = time.time()
+        cached = _PL_UP_CACHE.get(uid)
+        if not cached or now - cached[0] > 300:
+            up_cards: dict[str, dict] = {}
+            try:
+                up_html = _get_text(urljoin(base_url or _state["base"], f"user/{uid}/uploaded"))
+                for c in parse_cards(up_html, CARD_SEL, 500):
+                    up_cards[str(c.get("code"))] = c
+            except Exception:
+                pass
+            cached = (now, up_cards)
+            _PL_UP_CACHE[uid] = cached
+        for cid in missing:
+            c = cached[1].get(cid)
+            if c and cid not in by_code:
+                by_code[cid] = c
+
+    # 仍缺的用最小占位：code 对了前端就能点开（详情会现抓）
+    for cid in missing:
+        if cid not in by_code:
+            by_code[cid] = {"code": cid, "title": f"视频 {cid}", "cover": "",
+                            "duration": "", "views": "", "subtitle": "",
+                            "genre": "", "favorite": False}
+
+    return [by_code[cid] for cid in all_ids if cid in by_code]
+
+
 # 影片类型（站点 search?genre= 的取值）。站点用繁体原词，前面是简体显示名。
 GENRES = [
     ("裏番", "里番"), ("泡麵番", "泡面番"), ("Motion Anime", "Motion Anime"),
@@ -1290,8 +1354,45 @@ def parse_max_page(html: str, page: int = 1) -> int:
     return max(nums) if nums else max(1, page)
 
 
+def parse_artists(html: str) -> list[dict[str, Any]]:
+    """原站 type=artist 搜索结果：div.search-artist-card（作者名 / 头像 / 作品数）。"""
+    soup = BeautifulSoup(html or "", "lxml")
+    out: list[dict[str, Any]] = []
+    for node in soup.select(".search-artist-card"):
+        nm = node.select_one(".search-artist-title")
+        name = nm.get_text(" ", strip=True) if nm else ""
+        if not name:
+            continue
+        cnt = node.select_one(".search-artist-count")
+        count = cnt.get_text(" ", strip=True) if cnt else ""
+        avatar = ""
+        for im in node.select("img"):
+            src = str(im.get("src") or im.get("data-src") or "")
+            if src and "card_artist_background" not in src:
+                avatar = src
+                break
+        a = node.select_one("a.overlay[href]") or node.select_one("a[href]")
+        href = str(a.get("href") or "") if a else ""
+        out.append({"name": name, "count": count, "avatar": avatar, "href": href})
+    return out
+
+
+def parse_artist_max_page(html: str, page: int = 1) -> int:
+    """作者搜索页的分页写在 form#skip-page-form 的「/ N」里，不走 .pagination。"""
+    soup = BeautifulSoup(html or "", "lxml")
+    for el in soup.select(".skip-page-wrapper, .search-pagination"):
+        m = re.search(r"/\s*(\d+)", el.get_text(" ", strip=True))
+        if m:
+            return max(1, int(m.group(1)))
+    m = re.search(r"validateNumberInput\([^)]*,\s*\d+\s*,\s*(\d+)\s*\)", html or "")
+    if m:
+        return max(1, int(m.group(1)))
+    return max(1, page)
+
+
 @dataclass
 class Video:
+
     code: str
     title: str
     chinese_title: str = ""
@@ -1397,7 +1498,8 @@ def parse_video(html: str, code: str, base_url: str = "") -> Video:
     player = soup.select_one("video#player")
     if player:
         for src in player.find_all("source"):
-            url = src.get("src", "")
+            # 登录后站点把片源做成懒加载：<source data-src="...">，只读 src 会得到 0 个片源
+            url = (src.get("src") or src.get("data-src") or src.get("data-url") or "").strip()
             if url.startswith("//"):
                 url = "https:" + url
             elif url.startswith("/"):
@@ -1480,6 +1582,7 @@ def parse_video(html: str, code: str, base_url: str = "") -> Video:
     pl = soup.select_one("#playlist-scroll") or soup.select_one(".video-playlist-wrapper")
     if pl:
         playlist = parse_cards(pl, CARD_SEL, 120)
+        playlist = _expand_playlist(html, playlist, base_url)
     related = parse_cards(html, "#related-tabcontent div[class^=horizontal-card], "
                                 "#related-tabcontent div.horizontal-card, "
                                 "#related-tabcontent div.video-item-container, "
@@ -2898,28 +3001,97 @@ async def net_test():
     }
 
 
+def _dl_badge_maps() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    import unicodedata
+    by_code: dict[str, set[str]] = {}
+    by_title: dict[str, set[str]] = {}
+    for d in _state.get("downloads", []):
+        if str(d.get("status") or "") != "done" or d.get("exists") is False:
+            continue
+        q = str(d.get("quality") or "").lower()
+        if not q:
+            m = re.search(r"(2160p|1080p|720p|480p|4k)", str(d.get("name") or d.get("title") or ""), re.I)
+            q = m.group(1).lower() if m else ""
+        code = str(d.get("code") or "")
+        if code:
+            by_code.setdefault(code, set()).add(q)
+        t = re.sub(r"[^0-9a-z\u4e00-\u9fff\u3040-\u30ff]+", "",
+                   unicodedata.normalize("NFKC", str(d.get("title") or d.get("name") or "")).lower())
+        if len(t) >= 6:
+            by_title.setdefault(t, set()).add(q)
+    return by_code, by_title
+
+
+def _attach_dl_badges(items: list[dict[str, Any]]) -> None:
+    import unicodedata
+    by_code, by_title = _dl_badge_maps()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        qs = by_code.get(str(it.get("code") or ""), set())
+        if not qs:
+            t = re.sub(r"[^0-9a-z\u4e00-\u9fff\u3040-\u30ff]+", "",
+                       unicodedata.normalize("NFKC", str(it.get("title") or "")).lower())
+            qs = by_title.get(t, set())
+        it["dl"] = sorted(qs)
+
+
+_HOME_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
 @app.get("/api/home")
 async def home():
-    html = await fetch("")
-    sections = parse_home(html)
-    soup = BeautifulSoup(html, "lxml")
-    banner = soup.select_one("#home-banner-wrapper")
-    banner_data = None
-    if banner:
-        prev = banner.find_previous_sibling()
-        imgs = prev.select("img") if prev else []
-        banner_data = {
-            "title": imgs[0].get("alt", "") if imgs else "",
-            "cover": (imgs[1] if len(imgs) > 1 else imgs[0]).get("src", "") if imgs else "",
-        }
-    return {"sections": sections, "banner": banner_data, "base": _state["base"]}
+    import time, copy
+    now = time.time()
+    # 站点首页经常要几十秒；5 分钟内直接回内存缓存，并把最新的已下载角标重新算一遍
+    if _HOME_CACHE["data"] and now - _HOME_CACHE["at"] < 300:
+        hit = copy.deepcopy(_HOME_CACHE["data"])
+        for s in hit.get("sections") or []:
+            _attach_dl_badges(s.get("items") or [])
+        return hit
+    try:
+        html = await fetch("")
+        sections = parse_home(html)
+        soup = BeautifulSoup(html, "lxml")
+        banner = soup.select_one("#home-banner-wrapper")
+        banner_data = None
+        if banner:
+            prev = banner.find_previous_sibling()
+            imgs = prev.select("img") if prev else []
+            banner_data = {
+                "title": imgs[0].get("alt", "") if imgs else "",
+                "cover": (imgs[1] if len(imgs) > 1 else imgs[0]).get("src", "") if imgs else "",
+            }
+        out = {"sections": sections, "banner": banner_data, "base": _state["base"]}
+        for s in sections:
+            _attach_dl_badges(s.get("items") or [])
+        _HOME_CACHE["data"] = out
+        _HOME_CACHE["at"] = now
+        return out
+    except Exception:
+        if _HOME_CACHE["data"]:
+            hit = copy.deepcopy(_HOME_CACHE["data"])
+            for s in hit.get("sections") or []:
+                _attach_dl_badges(s.get("items") or [])
+            return hit
+        raise
 
 
 @app.get("/api/search")
 async def search(q: str = "", page: int = 1, genre: str = "", sort: str = "",
                  date: str = "", duration: str = "", broad: bool = False,
+                 stype: str = Query("", alias="type"),
                  tags: list[str] = Query(default=[])):
-    """搜索：q 是关键词，tags 是站点标签（可多个，站点语义是「同时包含全部标签」）。"""
+    """搜索：q 是关键词，tags 是站点标签（可多个，站点语义是「同时包含全部标签」）。
+    stype=artist 时按原站「搜寻作者」查：返回 artists（作者名/头像/作品数），不解析影片卡片。"""
+    if stype == "artist":
+        ap: dict[str, Any] = {"page": page, "type": "artist"}
+        if q:
+            ap["query"] = q
+        html = await fetch("search", params=ap)
+        return {"items": [], "artists": parse_artists(html), "page": page,
+                "maxPage": parse_artist_max_page(html, page), "query": q,
+                "tags": [], "labels": [], "type": "artist"}
     picked: list[str] = []
     for raw in tags:
         for part in str(raw).replace("，", ",").split(","):
@@ -2956,6 +3128,7 @@ async def search(q: str = "", page: int = 1, genre: str = "", sort: str = "",
         params["broad"] = "on"
     html = await fetch("search", params=params)
     items = parse_cards(html, CARD_SEL, 120)
+    _attach_dl_badges(items)
     return {"items": items, "page": page, "maxPage": parse_max_page(html, page), "query": q,
             "tags": picked, "labels": [tag_label(t) for t in picked]}
 
@@ -4794,6 +4967,40 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
 
 # ── 自定义站点：yt-dlp 片单 / 解析 / 混流 / 弹幕 / 评论 ──
 
+def _bili_season_entries(url: str) -> list[dict[str, Any]]:
+    """yt-dlp 把 B 站单集页当单条时，从 view API 把所属 ugc_season 展开成分集。"""
+    m = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I)
+    if not m:
+        return []
+    buv = "buvid3=" + uuid.uuid4().hex.upper() + "infoc"
+    hdr = ["-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/",
+           "-H", "Accept: application/json"]
+    try:
+        r = _curl(["-sSL", "--compressed", "--max-time", "20", "-b", buv,
+                   f"https://api.bilibili.com/x/web-interface/view?bvid={m.group(1)}"] + hdr, timeout=25)
+        d = json.loads(r.stdout.decode("utf-8", "replace"))
+        ug = ((d.get("data") or {}).get("ugc_season") or {})
+        eps = []
+        for sec in (ug.get("sections") or []):
+            eps += (sec.get("episodes") or [])
+        out = []
+        for i, ep in enumerate(eps, 1):
+            bv = ep.get("bvid") or m.group(1)
+            pg = ep.get("page") or {}
+            u = f"https://www.bilibili.com/video/{bv}"
+            if int(pg.get("page") or 1) > 1:
+                u += "?p=" + str(pg["page"])
+            out.append({"webpage_url": u, "id": bv,
+                        "title": ep.get("title") or pg.get("part") or f"第{i}集",
+                        "duration": pg.get("duration") or 0,
+                        "thumbnail": (ep.get("arc") or {}).get("pic") or "",
+                        "album": str(ug.get("title") or ""),
+                        "uploader": str(((ep.get("arc") or {}).get("author") or {}).get("name") or "")})
+        return out
+    except Exception:
+        return []
+
+
 @app.get("/api/site-list")
 async def api_site_list(url: str = ""):
     url = (url or "").strip()
@@ -4849,14 +5056,15 @@ async def api_site_list(url: str = ""):
                         "id": it.get("bvid") or "",
                         "url": f"https://www.bilibili.com/video/{it.get('bvid')}/",
                         "duration": secs,
-                        "thumbnail": ("https:" + it["pic"]) if str(it.get("pic", "")).startswith("//") else (it.get("pic") or "")})
+                        "thumbnail": ("https:" + it["pic"]) if str(it.get("pic", "")).startswith("//") else (it.get("pic") or ""),
+                        "album": name, "uploader": name})
         return out
 
     exe = _ytdlp()
     proxy = _state.get("proxy") if _host(url) not in _route or _route.get(_host(url), False) is False else ""
     # 国内站（bilibili/b23）不走代理；youtube 等走代理
     use_proxy = _state.get("proxy") if not re.search(r"bilibili|b23\.tv", url, re.I) else ""
-    cmd = [exe, "--flat-playlist", "-J", "--playlist-items", "1-100",
+    cmd = [exe, "--flat-playlist", "-J", "--playlist-items", "1-500",
            "--socket-timeout", "40", "--no-warnings", "--encoding", "utf-8"]
     if use_proxy:
         cmd += ["--proxy", use_proxy]
@@ -4875,12 +5083,16 @@ async def api_site_list(url: str = ""):
     except Exception:
         raise HTTPException(502, "yt-dlp 返回不是 JSON")
     entries = data.get("entries") or []
+    if not entries and re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I):
+        entries = _bili_season_entries(url)
     items = []
     for e in entries:
         u = e.get("webpage_url") or e.get("original_url") or e.get("url") or ""
         items.append({"title": e.get("title") or "", "id": e.get("id") or "", "url": u,
                       "duration": e.get("duration") or 0,
-                      "thumbnail": e.get("thumbnails")[-1]["url"] if e.get("thumbnails") else (e.get("thumbnail") or "")})
+                      "thumbnail": e.get("thumbnails")[-1]["url"] if e.get("thumbnails") else (e.get("thumbnail") or ""),
+                      "album": str(data.get("playlist_title") or ""),
+                      "uploader": str(data.get("uploader") or "")})
     return items
 
 
@@ -5654,6 +5866,7 @@ _SEQ_PATTERNS = [
     r"\s*第\s*[0-9０-９一二三四五六七八九十百零两]+\s*[集話话季期章回部]\s*",
     r"\s*[\(（]\s*[0-9]+\s*[\)）]\s*$",
     r"\s*[-–—]\s*(?:EP?\.?|Part|Vol\.?)\s*[0-9]+\s*$",
+    r"\s+[0-9０-９]{1,3}\s*$",  # 「… 理由 1 / 2 / 3」这种结尾裸序号，同系列归一个文件夹
 ]
 
 
@@ -5692,25 +5905,33 @@ def _qkey(quality: str) -> str:
     return q
 
 
-def _dl_path(title: str, quality: str, is_hls: bool, author: str = "", genre: str = "") -> Path:
+def _dl_path(title: str, quality: str, is_hls: bool, author: str = "", genre: str = "", album: str = "", site: str = "") -> Path:
     """三级目录：data/downloads/<视频类型>/<系列名或作者名>/<标题>_<清晰度>.mp4
 
     系列片（里番 / 泡面番）用「去掉序号后的视频名」当文件夹，同系列的第 1、2 集落一起；
     单支作品（MMD / 3D / 2.5D / AI生成 …）一个作者一个文件夹，用作者名。
+    外链（site 非空）统一按来源网站归到大文件夹：单视频直接放 <类型>/<网站>/，
+    真正的合集才在下面再套一层 <合集名>/。
     """
     name = _safe_name(title or "video") or "video"
     if quality:
         name += f"_{quality.replace('P', 'p')}"
     name += ".ts" if is_hls else ".mp4"
     kind = _safe_name(genre, 40) or "未分类"
-    folder = _folder_for(title, author, genre)
+    if site:
+        base = DATA_DIR / "downloads" / kind / _safe_name(site, 40)
+        _al = _safe_name(album, 80)
+        if _al:
+            base = base / _al
+        return base / name
+    folder = _safe_name(album, 80) if album else _folder_for(title, author, genre)
     return DATA_DIR / "downloads" / kind / folder / name
 
 
 def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: str = "",
                 author: str = "", genre: str = "", mode: str = "curl",
                 referer: str = "", force: bool = False,
-                             tags: list[str] | None = None) -> tuple[Path, bool]:
+                             tags: list[str] | None = None, album: str = "") -> tuple[Path, bool]:
     """登记一条下载任务并塞进队列。
 
     去重：同一部片（同名文件已存在 / 已在排队或下载中 / 记录里同 code 已有完成文件）
@@ -5719,7 +5940,12 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
     """
     # yt-dlp 交出来的容器统一是 mp4，别因为源地址带 .m3u8 就落成 .ts
     as_hls = ".m3u8" in url.lower() and mode != "ytdlp"
-    path = _dl_path(title, quality, as_hls, author, _genre_label(genre))
+    album = _safe_name(album, 80)
+    _gz = _genre_label(genre)
+    if not _gz and _is_bili_url(url):
+        _gz = LINK_GENRE
+    _site = "bilibili" if _gz == LINK_GENRE and _is_bili_url(url) else ""
+    path = _dl_path(title, quality, as_hls, author, _gz, album, site=_site)
     path.parent.mkdir(parents=True, exist_ok=True)
     prog = _progress.get(str(path))
     # 之前失败留下的占位（几十~几百字节的 m3u8）不算「已下载」，删掉重下
@@ -5732,6 +5958,8 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
         _state["downloads"].insert(0, same[0])
     if not force:
         if path.exists() or (prog and prog.get("status") in ("queued", "downloading")):
+            _r = next((x for x in _state["downloads"] if x.get("path") == str(path)), None)
+            _auto_tag_colls_for(str(path), (_r or {}).get("tags") or tags or [])
             return path, False
         # 记录里同 code **同清晰度**已有能播的文件才算重复。
         # 别的清晰度下过不挡：同一部片可以同时留 2160P 和 480P（用户会按场合挑）。
@@ -5747,6 +5975,7 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                 # 否则文件还在写的时候 old.exists() 是 False，会漏过去多下一份
                 op = _progress.get(str(old)) or {}
                 if op.get("status") in ("queued", "downloading"):
+                    _auto_tag_colls_for(str(old), d.get("tags") or tags or [])
                     return old, False
                 if old.exists():
                     if old.stat().st_size <= 1024 or _is_playlist(old):
@@ -5759,6 +5988,7 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                         _progress.pop(str(old), None)
                         _state["downloads"].remove(d)
                         continue
+                    _auto_tag_colls_for(str(old), d.get("tags") or tags or [])
                     return old, False
     _dl_pause.discard(str(path))
     _dl_cancel.discard(str(path))
@@ -5770,19 +6000,27 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
         # 继续下载：沿用原记录，只把状态和来源刷一下
         rec.update({"status": "queued", "src": url, "kind": "hls" if as_hls else "mp4",
                     "mode": mode, "referer": referer})
+        if _gz:
+            rec["genre"] = _gz
         if tags:
             rec["tags"] = list(dict.fromkeys(str(t) for t in tags if str(t).strip()))
             rec.setdefault("tags_orig", list(rec["tags"]))
+        if album:
+            rec["subalbum"] = album
     else:
-        _state["downloads"].insert(0, {"name": path.name, "path": str(path), "status": "queued",
-                                       "kind": "hls" if as_hls else "mp4",
-                                       "code": code, "quality": quality, "cover": cover,
-                                       "author": _who_only(author) or path.parent.name,
-                                       "genre": _genre_label(genre), "src": url,
-                                       "mode": mode, "referer": referer,
-                                       "title": title or path.stem,
-                                       "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
-                                       "tags_orig": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip()))})
+        rec = {"name": path.name, "path": str(path), "status": "queued",
+               "kind": "hls" if as_hls else "mp4",
+               "code": code, "quality": quality, "cover": cover,
+               "author": _who_only(author) or path.parent.name,
+               "genre": _gz, "src": url,
+               "mode": mode, "referer": referer,
+               "title": title or path.stem,
+               "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
+               "tags_orig": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
+               **({"subalbum": album} if album else {})}
+        _state["downloads"].insert(0, rec)
+    # 下载时按这条视频的所有标签自动建标签合集，并让它凭标签自动进入这些合集
+    _auto_tag_colls_for(str(path), (rec or {}).get("tags") or tags or [])
     save_state()
     _dl_queue.put_nowait((url, path))
     _dl_start_worker()
@@ -6125,6 +6363,46 @@ _SURRIT_UUID = re.compile(
     r"c\\*\.surrit\\*\.com\\*/"
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
 
+def _b36(n: int) -> str:
+    chars = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while True:
+        n, r = divmod(n, 36)
+        out = chars[r] + out
+        if not n:
+            return out
+
+
+def _missav_packed_uuid(html: str) -> str:
+    """新页面把 m3u8 塞进 packer 混淆块，明文正则认不出来；这里解块拿 uuid。
+
+    块形如 eval(function(p,a,c,k,e,d){...}('...',N,N,'k1|k2|...'.split('|'),0,{})
+    按 base36 token 还原后就是 source='https://c.surrit.com/<uuid>/playlist.m3u8'。
+    """
+    text = (html or "").replace("\\'", "'")
+    try:
+        pat = re.compile(
+            r"return p\}.*?\('((?:[^'\\]|\\.)*)',\s*(\d+),\s*(\d+),\s*'([^']*)'\.split", re.S)
+        m = pat.search(text)
+        if not m:
+            return ""
+        packed, base, count, keys = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4).split("|")
+        table = {}
+        for i in range(count - 1, -1, -1):
+            table[_b36(i)] = keys[i] if i < len(keys) else _b36(i)
+        out = packed
+        for token in sorted(table, key=len, reverse=True):
+            value = table[token]
+            if value and value != token:
+                out = re.sub(r"(?<![A-Za-z0-9_$])" + re.escape(token)
+                             + r"(?![A-Za-z0-9_$])", value, out)
+        hit = re.search(r"surrit\.com/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}"
+                        r"-[0-9a-f]{4}-[0-9a-f]{12})", out, re.I)
+        return hit.group(1) if hit else ""
+    except Exception:
+        return ""
+
+
 
 def _is_missav(url: str) -> bool:
     return "missav." in (url or "").lower()
@@ -6206,6 +6484,56 @@ def _missav321_source(url: str) -> tuple[str, str]:
     return cands[0], title or code
 
 
+
+def _surrit_pick_variant(master_url: str, page_url: str = "https://missav.live/") -> str:
+    """surrit 的 master 里最高码率那档经常是空播单或诱饵 HTML。
+
+    逐档读一遍子 m3u8：只认开头 #EXTM3U 且至少有 1 个非注释行的真播单，
+    按 master 里的 BANDWIDTH 从高到低挑第一个能用的。全挂了就原样返回 master
+    （让 yt-dlp 自己报错，至少错误信息保留）。
+    """
+    def grab(target: str) -> str:
+        for use_proxy in (True, False):
+            args = ["-A", UA, "-e", page_url, "--max-time", "25"]
+            if use_proxy and _state["proxy"]:
+                args += ["-x", _state["proxy"]]
+            r = _curl(args + [target], 45)
+            txt = r.stdout.decode("utf-8", "replace")
+            if txt:
+                return txt
+        return ""
+
+    try:
+        body = grab(master_url)
+    except Exception:
+        return master_url
+    if not body or not body.lstrip().startswith("#EXTM3U"):
+        return master_url
+    variants: list[tuple[int, str]] = []
+    bw = 0
+    base = master_url.rsplit("/", 1)[0] + "/"
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-STREAM-INF"):
+            m = re.search(r"BANDWIDTH=(\d+)", line, re.I)
+            bw = int(m.group(1)) if m else 0
+        elif line and not line.startswith("#"):
+            url = line if line.lower().startswith("http") else base + line
+            variants.append((bw, url))
+            bw = 0
+    variants.sort(key=lambda x: x[0], reverse=True)
+    for _bw, url in variants:
+        try:
+            txt = grab(url)
+        except Exception:
+            continue
+        if not txt.lstrip().startswith("#EXTM3U"):
+            continue
+        if any(x.strip() and not x.startswith("#") for x in txt.splitlines()):
+            return url
+    return master_url
+
+
 def _missav_source(url: str) -> tuple[str, str]:
     """missav 详情页被 Cloudflare 拦，先借 microlink 拿渲染后的 DOM 再取 uuid。
 
@@ -6226,9 +6554,22 @@ def _missav_source(url: str) -> tuple[str, str]:
     html = grab("https://api.microlink.io/?url=" + esc
                 + "&meta=false&data.html.selector=body&data.html.type=html")
     hit = _SURRIT_UUID.search(html or "")
-    if not hit:
-        html = grab("https://r.jina.ai/" + url)
-        hit = _SURRIT_UUID.search(html or "")
+    # 新页面把 m3u8 藏在 packer 混淆块里，明文正则认不出来。
+    # 必须在 microlink 的 HTML 上先解一次：jina 返回的是 markdown，
+    # 里面没有混淆块，若等 html 被 jina 覆盖再解就什么也拿不到了。
+    packed_id = _missav_packed_uuid(html or "")
+    if not hit and not packed_id:
+        jina_html = grab("https://r.jina.ai/" + url)
+        hit = _SURRIT_UUID.search(jina_html or "")
+        if not hit:
+            packed_id = _missav_packed_uuid(jina_html or "")
+        if hit or packed_id:
+            html = jina_html  # 只有确实从 jina 拿到源才覆盖，否则保住 microlink 的标题
+    if not hit and packed_id:
+        class _PackedHit:
+            def group(self, n):
+                return packed_id
+        hit = _PackedHit()
     if not hit:
         raise RuntimeError("没找到视频 uuid（页面被拦、不是详情页，或番号不存在）")
     flat = (html or "").replace("\\n", " ").replace('\\"', '"').replace("\\/", "/")
@@ -6247,7 +6588,9 @@ def _missav_source(url: str) -> tuple[str, str]:
     title = re.sub(r"\s*-\s*missav.*$", "", title, flags=re.I)
     title = re.sub(r"[\\/:*?\"<>|!%^&()\[\];,]", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" .-")[:90]
-    return "https://c.surrit.com/" + hit.group(1) + "/playlist.m3u8", title or "missav"
+    src = "https://c.surrit.com/" + hit.group(1) + "/playlist.m3u8"
+    src = _surrit_pick_variant(src, url)
+    return src, title or "missav"
 
 
 async def _ytdlp_meta(url: str, referer: str = "") -> tuple[str, str]:
@@ -6517,7 +6860,8 @@ async def download(body: dict[str, Any]):
                                  str(body.get("author") or ""), str(body.get("genre") or ""),
                                  mode=str(body.get("mode") or "curl"),
                                  referer=str(body.get("referer") or ""),
-                                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None)
+                                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+                                 album=str(body.get("album") or ""))
     return {"ok": True, "path": str(path), "enqueued": enqueued,
             "duplicate": not enqueued}
 
@@ -6642,6 +6986,98 @@ def _scrape_source(url: str) -> tuple[str, str, str]:
     raise RuntimeError(f"页面里的 {len(cands)} 个直链都不是正片（最大的也就几 MB）")
 
 
+def _streamit_m3u8_try(u: str, page_url: str) -> bool:
+    """探一条 m3u8 是不是真 playlist（GET 前若干字节，HEAD 常被 CDN 掐）。"""
+    for use_proxy in (False, True):
+        if use_proxy and not _state["proxy"]:
+            continue
+        args = ["-A", UA, "-sS", "-L", "--max-time", "16",
+                "-H", f"Referer: {page_url}"]
+        if use_proxy:
+            args += ["-x", _state["proxy"]]
+        try:
+            r = _curl(args + [u], 26)
+            body = r.stdout.decode("utf-8", "replace")
+        except Exception:
+            continue
+        head = body.lstrip()
+        if head.startswith("#EXTM3U") and len(body) > 200:
+            return True
+    return False
+
+
+def _streamit_source(url: str) -> tuple[str, str, str] | None:
+    """Streamit 自建播放器页（huangguo04 等）：正片藏在 /api/video/stream 里。
+
+    页面里几十个 <video> 全是 preview.mp4（缩略预览），yt-dlp 只走 generic
+    解不出正片。真实源是 fetchStream() 打的 AJAX 接口，返回 playlist[]，
+    逐条探一下挑第一条能用的 m3u8 交回给 yt-dlp（它带 referer+proxy 能下）。
+    不是 Streamit 页或取不到就返回 None，走原来的兜底流程。
+    """
+    try:
+        html = _get_text(url, 60)
+    except Exception:
+        return None
+    if "StreamitVideoPlyr" not in html and "__STREAMIT_ME_QUERY__" not in html:
+        return None
+    uid = ""
+    m = (re.search(r'videoUid\s*=\s*["\']([^"\']+)', html)
+         or re.search(r'__STREAMIT_ME_QUERY__\s*=\s*\{[^}]*["\']videoUid["\']\s*:\s*["\']([^"\']+)', html))
+    if m:
+        uid = m.group(1).strip()
+    if not uid:
+        return None
+    api = ""
+    m = re.search(r'streamApi\s*=\s*["\']([^"\']+)', html)
+    if m:
+        api = m.group(1).strip()
+    if not api:
+        api = "/asian/zh-CN/api/video/stream"
+    api_url = urljoin(url, api)
+    api_url += ("&" if "?" in api_url else "?") + "video_uid=" + quote(uid)
+
+    title = ""
+    m = (re.search(r"""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)""", html, re.I)
+         or re.search(r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']""", html, re.I))
+    if m:
+        title = m.group(1)
+    poster = ""
+    m = (re.search(r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)""", html, re.I)
+         or re.search(r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""", html, re.I))
+    if m:
+        poster = m.group(1)
+
+    info = None
+    for getter in (lambda: json.loads(_get_ajax(api_url, 30)),):
+        try:
+            info = getter()
+            break
+        except Exception:
+            pass
+    if info is None:
+        # _get_ajax 依赖站点挂 X-Requested-With；有的 Streamit 站不认，裸 GET 再试
+        try:
+            body = _get_text(api_url, 30)
+            info = json.loads(body)
+        except Exception:
+            return None
+    pl = info.get("playlist") or []
+    if not pl:
+        return None
+    if not poster:
+        poster = str(info.get("poster") or "")
+    for item in pl:
+        u = str((item or {}).get("url") or "").strip()
+        if ".m3u8" not in u.lower():
+            continue
+        if _streamit_m3u8_try(u, url):
+            _say(f"Streamit 取到正片 {u[:90]}")
+            return u, _clean_title(title), poster
+    return None
+
+
+
+
 def _scrape_dplayer_sources(url: str) -> list[tuple[str, str, str]]:
     """DPlayer 自建播放器页（hl365 等）：从 data-config 的 video 里取正片 m3u8。
 
@@ -6728,6 +7164,16 @@ async def download_link(body: dict[str, Any]):
         # 本身就是 mp4 / m3u8 直链：不用抓页面，直接排队
         pass
     elif not _known_site(raw):
+        # Streamit 自建播放器（huangguo04 等）：正片走 /api/video/stream 接口，
+        # 页面里只有 preview 预览，yt-dlp generic 解不出——先把真 m3u8 抠出来。
+        try:
+            _su, _st, _spic = await asyncio.to_thread(_streamit_source, raw)
+            if _su:
+                target, title, cover = _su, title or _st, cover or _spic
+                referer = referer or raw
+                skip_meta = True
+        except Exception as exc:
+            _say(f"Streamit 取源失败 {raw[:60]}：{exc}")
         # DPlayer 自建播放器（hl365 等）：data-config 里是加密 HLS，
         # 抠出来交给 yt-dlp 解密，常规 _scrape_source 的正则碰不到它。
         try:
@@ -6786,6 +7232,7 @@ async def download_batch(body: dict[str, Any]):
     if not codes:
         raise HTTPException(400, "没有选中任何影片")
     quality = str(body.get("quality") or "")
+    album = _safe_name(body.get("album") or "", 80)
     titles = {}
     for it in (body.get("items") or []):
         c = str(it.get("code") or "").strip()
@@ -6806,7 +7253,7 @@ async def download_batch(body: dict[str, Any]):
                     title = v.title or titles.get(code) or code
                     path, enq = _dl_enqueue(src["url"], title, src.get("quality", ""), code,
                                             v.cover or "", v.artist or "", v.genre or "",
-                                            tags=v.tags or None)
+                                            tags=v.tags or None, album=album)
                     if not enq:
                         return {"code": code, "ok": True, "duplicate": True,
                                 "title": title, "path": str(path)}
@@ -6832,16 +7279,32 @@ async def download_batch(body: dict[str, Any]):
 # 新图床出现裂图时把域名加进来即可。
 _BAD_COVER_HOSTS = {"pic.vojggi.cn"}
 
+# 下载页每次点排序/视图/勾选都会重读 /api/downloads，而这个接口要遍历上千个文件，
+# 点一下卡好几秒。短缓存：连点直接复用，下载中有活跃任务时更快失效；任何写请求立刻清掉。
+_DL_API_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+@app.middleware("http")
+async def _dl_cache_bust(request, call_next):
+    if request.method != "GET":
+        _DL_API_CACHE["data"] = None
+    return await call_next(request)
+
 
 @app.get("/api/downloads")
 async def downloads():
     if not _boot_done[0]:
         _boot_done[0] = True
         _boot_resume()
+    t0 = time.time()
+    busy = any(v.get("status") in ("downloading", "queued") for v in _progress.values())
+    if _DL_API_CACHE["data"] is not None and t0 - _DL_API_CACHE["at"] < (0.3 if busy else 1.2):
+        return _DL_API_CACHE["data"]
     keep = []
     waiting = 0  # 排队中的序号，让用户知道还要等几个
     seen = set()
     now = time.time()
+    _cov_changed = False
     # 采样表跟着 _progress 走：任务结束/记录消失就丢掉
     for key in list(_dl_meter):
         if key not in _progress or _progress[key].get("status") in ("failed", "paused"):
@@ -6880,10 +7343,32 @@ async def downloads():
         d["name"] = p.name
         d["title"] = d.get("title") or Path(d.get("name", "")).stem
         d["genre"] = _genre_label(d.get("genre", ""))
+        # 外链（B 站等）下载一开始没带类型时，别让合集卡片显示「未分类」，按链接下载归类
+        if not d["genre"] and str(d.get("src") or "").startswith(("http://", "https://")):
+            d["genre"] = LINK_GENRE
         d["author"] = _who_only(d.get("author")) or "未归类"
         # 文件夹名现在是视频名（系列名），页面按它分组；作者只当小标签
         root_dir = DATA_DIR / "downloads"
+        d.pop("subfolder", None)
         d["folder"] = p.parent.name if p.parent != root_dir else ""
+        # 嵌套在「链接下载/<网站>/<合集>/」里的文件，顶层合集归到网站名下，
+        # 做成「合集里的合集」：下载页只显示一个 bilibili 合集，里面包含各子合集。
+        try:
+            rel = p.relative_to(root_dir)
+            if len(rel.parts) >= 4 and rel.parts[0] == "链接下载":
+                if d["folder"] != rel.parts[1]:
+                    d["subfolder"] = d["folder"]
+                d["folder"] = rel.parts[1]
+        except ValueError:
+            pass
+        # 外链下载按来源网站归到同一个合集（如 bilibili），原文件夹降为子合集方块，
+        # 这样同一个站点的不同作者合集都收在「链接下载 / bilibili」下面。
+        if d["genre"] == LINK_GENRE and str(d.get("src") or "").startswith(("http://", "https://")):
+            _host = urlparse(d["src"]).netloc.lower().removeprefix("www.").split(".")[0]
+            if _host and d["folder"] != _host:
+                if d["folder"]:
+                    d["subfolder"] = d["folder"]
+                d["folder"] = _host
         # 分段下载时成品文件还是 0，大小要看进度里的 written（分片累加）
         d["size"] = p.stat().st_size if exists else 0
         if prog is not None and prog.get("status") in ("downloading", "paused"):
@@ -6897,6 +7382,19 @@ async def downloads():
             d.pop("stage", None)
         # 坏图床的封面（加密数据）换成从本地视频抽的一帧，保证有封面
         _cov = str(d.get("cover") or "")
+        if exists and _cov.startswith("/api/local-thumb?"):
+            # 文件后来被归到别的文件夹时，封面里存的还是老路径 -> 404 没封面；
+            # 这里永远按当前真实文件位置重写，挪多少次都不会丢封面。
+            try:
+                _q = parse_qs(urlparse(_cov).query)
+                _old = (_q.get("path") or [""])[0]
+                if _old and _old != str(p):
+                    _at = (_q.get("at") or ["8"])[0]
+                    _cov = "/api/local-thumb?path=" + quote(str(p)) + "&at=" + _at
+                    d["cover"] = _cov
+                    _cov_changed = True
+            except Exception:
+                pass
         if exists:
             # 没抓到封面（链接下载源站不给图、扫描出来的文件本来就没记录、
             # 或者记录里是空的）或者图床是坏的：都拿本地视频抽一帧顶上，
@@ -7044,6 +7542,12 @@ async def downloads():
                          "size": p.stat().st_size, "exists": True, "queue": 0, "pct": 100,
                          "at": p.stat().st_mtime})
     _state["downloads"] = keep
+    if _cov_changed:
+        # 封面已按磁盘真实位置重写，顺手落盘，重启后也不再拿旧路径去碰 404
+        try:
+            save_state()
+        except Exception:
+            pass
     # 老下载没有类型：有 code 的挂个后台任务去详情页抓一次，页面 1.6 秒自刷就能看到
     for d in keep:
         if d.get("code") and not d.get("genre"):
@@ -7056,9 +7560,11 @@ async def downloads():
             local_colls.append({"key": lk, "dir": info.get("dir") or "",
                                 "deep": bool(info.get("deep")),
                                 "at": info.get("at") or 0, "items": its})
-    return {"items": keep, "queue": waiting, "covers": _group_covers(),
-            "local_colls": local_colls,
-            "conc": int(_state.get("dl_conc") or 3)}
+    res = {"items": keep, "queue": waiting, "covers": _group_covers(),
+           "local_colls": local_colls,
+           "conc": int(_state.get("dl_conc") or 3)}
+    _DL_API_CACHE.update({"at": t0, "data": res})
+    return res
 
 
 _dl_genre_tried: set[str] = set()
@@ -7803,6 +8309,7 @@ def _reorganize_downloads() -> dict:
     """把已有文件挪进「视频类型/系列名或作者名」两级文件夹、文件名统一成 <标题>_<清晰度>；正在下载的不动。"""
     _dedupe_downloads(verbose=True)
     moved = skipped = 0
+    meta_changed = 0
     root = DATA_DIR / "downloads"
     for rec in list(_state["downloads"]):
         p = Path(str(rec.get("path") or ""))
@@ -7820,14 +8327,58 @@ def _reorganize_downloads() -> dict:
         # 文件名里别再带一遍作者名：作者只当页面上的小标签，不进路径
         if author and author != "未归类" and title.lower().startswith(f"[{author.lower()}]"):
             title = title[len(author) + 2:].lstrip()
-        folder = _folder_for(title, author, kind)
-        if rec.get("renamed"):
-            # 用户自己改过名，只挪位置不改文件名
-            want = root / kind / folder / p.name
+        # B 站外链：单个视频只归到 链接下载\bilibili 大文件夹，真正多视频的合集才单独一个子文件夹。
+        # 旧版本把单视频按作者/域名塞进子文件夹（bilibili、www.bilibili.com、今天…），这里每次启动都收口。
+        try:
+            rp = p.relative_to(root).parts
+        except ValueError:
+            rp = ()
+        _rec_genre = _genre_label(str(rec.get("genre") or ""))
+        _su = str(rec.get("src") or "")
+        _is_bili = False
+        _bili_album = ""
+        if _rec_genre == LINK_GENRE:
+            _is_bili = (_is_bili_url(_su)
+                        or (len(rp) >= 2 and rp[0] == LINK_GENRE and rp[1].lower() in ("bilibili", "www.bilibili.com"))
+                        or str(rec.get("author") or "").strip().lower() in ("bilibili", "www.bilibili.com"))
+        if _is_bili:
+            _generic = ("bilibili", "bilibili.com", "www.bilibili.com")
+            _sa = _safe_name(str(rec.get("subalbum") or ""), 60)
+            if _sa and _sa.lower() not in _generic:
+                _bili_album = _sa
+            elif len(rp) >= 2 and rp[0] == LINK_GENRE:
+                if len(rp) >= 4 and rp[1].lower() in _generic and rp[2].lower() not in _generic:
+                    _bili_album = _safe_name(rp[2], 60)
+                elif rp[1].lower() not in _generic:
+                    _bili_album = _safe_name(rp[1], 60)
+            want = root / LINK_GENRE / "bilibili"
+            if _bili_album:
+                want = want / _bili_album
+            want = want / p.name
         else:
-            want = _dl_path(title, str(rec.get("quality") or ""),
-                            p.suffix.lower() == ".ts", author, kind)
+            folder = _folder_for(title, author, kind)
+            if rec.get("renamed"):
+                # 用户自己改过名，只挪位置不改文件名
+                want = root / kind / folder / p.name
+            else:
+                want = _dl_path(title, str(rec.get("quality") or ""),
+                                p.suffix.lower() == ".ts", author, kind)
+            if rec.get("subalbum") or rec.get("subfolder"):
+                want = want.parent / _safe_name(str(rec.get("subalbum") or rec.get("subfolder")), 60) / want.name
         if want == p:
+            if _is_bili:
+                _ch = False
+                if str(rec.get("genre") or "") != LINK_GENRE:
+                    rec["genre"] = LINK_GENRE
+                    _ch = True
+                if _bili_album and str(rec.get("subalbum") or "") != _bili_album:
+                    rec["subalbum"] = _bili_album
+                    _ch = True
+                if not _bili_album and rec.get("subalbum"):
+                    rec.pop("subalbum", None)
+                    _ch = True
+                if _ch:
+                    meta_changed += 1
             continue
         want.parent.mkdir(parents=True, exist_ok=True)
         base, n = want, 2
@@ -7840,10 +8391,24 @@ def _reorganize_downloads() -> dict:
             _say(f"整理失败 {p.name}: {exc}")
             skipped += 1
             continue
+        if str(p) != str(want) and str(p) in _progress:
+            _progress[str(want)] = _progress.pop(str(p))
         rec["path"] = str(want)
         rec["name"] = want.name
         rec["author"] = author
-        rec["genre"] = kind
+        rec["genre"] = LINK_GENRE if _is_bili else kind
+        if _is_bili:
+            if _bili_album:
+                rec["subalbum"] = _bili_album
+            else:
+                rec.pop("subalbum", None)
+        _cv = str(rec.get("cover") or "")
+        if _cv.startswith("/api/local-thumb?"):
+            try:
+                _at = (parse_qs(urlparse(_cv).query).get("at") or ["8"])[0]
+                rec["cover"] = "/api/local-thumb?path=" + quote(str(want)) + "&at=" + _at
+            except Exception:
+                pass
         moved += 1
     # 收拾空目录
     if root.is_dir():
@@ -7853,7 +8418,7 @@ def _reorganize_downloads() -> dict:
                     d.rmdir()
             except OSError:
                 pass
-    if moved:
+    if moved or meta_changed:
         save_state()
     return {"moved": moved, "skipped": skipped}
 
@@ -7872,7 +8437,21 @@ def _group_covers() -> dict:
     """每个合集的指定封面：{"<类型>|||<文件夹名>": "<文件绝对路径>"}。"""
     try:
         raw = json.loads(COVERS_FILE.read_text("utf-8"))
-        return raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict):
+            return {}
+        # 文件被移走 / 改名的陈旧合集封面直接作废，页面自动回到组内第一张可用封面
+        dead = []
+        for k, v in raw.items():
+            try:
+                if not isinstance(v, str) or not v or not Path(v).is_file():
+                    dead.append(k)
+            except Exception:
+                dead.append(k)
+        if dead:
+            for k in dead:
+                raw.pop(k, None)
+            _save_group_covers(raw)
+        return raw
     except Exception:
         return {}
 
@@ -7986,8 +8565,16 @@ def downloads_rename_group(body: dict[str, Any]):
     def _folder_of(d) -> str:
         return Path(str(d.get("path") or "")).parent.name
 
+    root = DATA_DIR / "downloads"
+    root.mkdir(parents=True, exist_ok=True)
+    kind = kind or "未分类"
+    parent_dir = root / kind
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    old_top = parent_dir / who
+    # 连子目录里的文件一起算：网站合集「链接下载/www.bilibili.com」下面还挂着
+    # 子合集目录，只迁直属文件的话，旧目录会被剩下的文件重建，改名看起来就「变回去」了。
     recs = [d for d in _state["downloads"]
-            if _folder_of(d) == who
+            if old_top in Path(str(d.get("path") or "")).parents
             and (not kind or (str(d.get("genre") or "").strip() or "未分类") == kind)]
     if not recs:
         raise HTTPException(404, "没有这个合集")
@@ -7995,34 +8582,36 @@ def downloads_rename_group(body: dict[str, Any]):
         prog = _progress.get(str(d.get("path"))) or {}
         if prog.get("status") in ("queued", "downloading"):
             raise HTTPException(409, "这个合集中还有文件在下载，下完再改名")
-    root = DATA_DIR / "downloads"
-    root.mkdir(parents=True, exist_ok=True)
-    kind = kind or "未分类"
-    parent_dir = root / kind
-    parent_dir.mkdir(parents=True, exist_ok=True)
     dest = parent_dir / new
-    src_dirs = {Path(str(d.get("path"))).parent for d in recs if Path(str(d.get("path"))).is_file()}
-    if dest.exists() and Path(str(recs[0].get("path"))).parent != dest:
+    if dest.exists() and old_top != dest:
         raise HTTPException(409, "这个类型下已经有同名文件夹了")
-    # 情况 A：整组都在同一个 <作者> 文件夹里 —— 直接重命名这个文件夹
-    if len(src_dirs) == 1 and next(iter(src_dirs)).name == who and next(iter(src_dirs)).parent == parent_dir:
-        old_dir = next(iter(src_dirs))
-        if old_dir != dest:
-            old_dir.rename(dest)
+    # 情况 A：整个目录树都在 <类型>/<旧名> 下面 —— 直接重命名顶层目录，子目录原样保留
+    if old_top.is_dir() and all(old_top in Path(str(d.get("path") or "")).parents for d in recs):
+        if old_top != dest:
+            old_top.rename(dest)
         for d in recs:
-            d["path"] = str(dest / Path(str(d.get("path"))).name)
-            d["name"] = Path(d["path"]).name
-    # 情况 B：这一组的文件散在别处 —— 建新文件夹，把文件挪进去
+            old = str(d.get("path"))
+            rel = Path(old).relative_to(old_top)
+            np = str(dest / rel)
+            d["path"] = np
+            d["name"] = Path(np).name
+            if len(rel.parts) >= 2:
+                d["subalbum"] = rel.parent.name
+            if old in _progress:
+                _progress[np] = _progress.pop(old)
+    # 情况 B：记录散在别处 —— 建新目录，按相对子路径挪过去
     else:
         dest.mkdir(parents=True, exist_ok=True)
         for d in recs:
             src = Path(str(d.get("path")))
             if not src.is_file():
                 continue
-            tgt = dest / src.name
+            rel = src.relative_to(old_top) if old_top in src.parents else Path(src.name)
+            tgt = dest / rel
+            tgt.parent.mkdir(parents=True, exist_ok=True)
             n = 2
             while tgt.exists():
-                tgt = dest / f"{src.stem} ({n}){src.suffix}"
+                tgt = tgt.with_name(f"{tgt.stem} ({n}){tgt.suffix}")
                 n += 1
             try:
                 shutil.move(str(src), str(tgt))
@@ -8031,17 +8620,19 @@ def downloads_rename_group(body: dict[str, Any]):
             old = str(d.get("path"))
             d["path"] = str(tgt)
             d["name"] = tgt.name
+            if len(rel.parts) >= 2:
+                d["subalbum"] = rel.parent.name
             if old in _progress:
                 _progress[str(tgt)] = _progress.pop(old)
     for d in recs:
-        # 作者不动：作者只当页面上的小标签，文件夹才是这次改名的对象
         d["genre"] = kind
+        d["author"] = new
         d["renamed"] = True
-    # 旧文件夹空了就收掉（先收空的作者目录，再收空的类型目录）
-    for old_dir in src_dirs:
+    # 顺手把旧目录链里剩下的空目录收掉
+    for cur in [old_top, *sorted({Path(str(d.get("path") or "")).parent for d in recs}, key=lambda p: -len(p.parts))]:
         try:
-            if old_dir != dest and old_dir.parent == parent_dir and old_dir.is_dir() and not any(old_dir.iterdir()):
-                old_dir.rmdir()
+            if cur != dest and cur.is_dir() and not any(cur.iterdir()):
+                cur.rmdir()
         except OSError:
             pass
     save_state()
@@ -8082,11 +8673,31 @@ def downloads_cleanup():
     return {"ok": True, "removed": n, "freed": freed}
 
 
+def _unlink_retry(p: Path, tries: int = 20, delay: float = 0.25) -> None:
+    """删文件遇到 WinError 32/5（被播放器、缩略图预览短暂占用）就等一下重试。
+
+    一次瞬时占用不该让整条下载删不掉——用户点删除时文件常常正被别的句柄读着。
+    """
+    import time as _t
+    last: OSError | None = None
+    for _ in range(tries):
+        try:
+            p.unlink()
+            return
+        except OSError as exc:
+            last = exc
+            if getattr(exc, "winerror", None) not in (32, 5):
+                raise
+            _t.sleep(delay)
+    if last is not None:
+        raise last
+
+
 def _dl_delete_one(raw: str) -> None:
     """删掉一条下载：磁盘文件 + 下载记录，空掉的作者 / 类型文件夹顺手收走。"""
     p = Path(raw)
     if p.is_file():
-        p.unlink()
+        _unlink_retry(p)
     _progress.pop(raw, None)
     _dl_jobs.pop(raw, None)
     _state["downloads"] = [d for d in _state["downloads"] if d.get("path") != raw]
@@ -8232,11 +8843,61 @@ def _range_response(request: Request, p: Path, media_type: str):
                              media_type=media_type, headers=headers)
 
 
+def _looks_mpegts(p: Path) -> bool:
+    """missav 等 HLS 站会把 .ts 流直接存成 .mp4，光看扩展名会按 MP4 解析失败。"""
+    try:
+        with p.open("rb") as f:
+            head = f.read(188 * 12)
+        return (len(head) >= 188 * 4 and head[0] == 0x47 and
+                sum(1 for i in range(0, len(head), 188) if head[i] == 0x47) >= 8)
+    except OSError:
+        return False
+
+
+_REMUX_CACHE: dict[str, tuple[float, int, Path]] = {}
+
+
+def _mp4_for_ts(p: Path) -> Path:
+    """TS 内容无损转封装成 MP4 缓存（不重编码、不动原文件），返回可直接喂浏览器的 mp4。"""
+    sig = (p.stat().st_mtime_ns, p.stat().st_size)
+    key = hashlib.md5(str(p).encode("utf-8", "replace")).hexdigest()
+    cached = _REMUX_CACHE.get(key)
+    if cached and cached[0] == sig[0] and cached[1] == sig[1] and cached[2].is_file():
+        return cached[2]
+    cache_dir = DATA_DIR / "ts-remux"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = cache_dir / (key + ".mp4")
+    exe = _ffmpeg()
+    if not exe:
+        raise HTTPException(500, "找不到 ffmpeg，没法把 TS 转成浏览器能播的 MP4")
+    if not out.is_file() or out.stat().st_size < 65536:
+        tmp = out.with_name(out.stem + ".part.mp4")
+        try:
+            r = subprocess.run(
+                [exe, "-y", "-loglevel", "error", "-i", str(p), "-c", "copy",
+                 "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", str(tmp)],
+                capture_output=True, timeout=3600, creationflags=_NO_WIN)
+            if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 65536:
+                raise HTTPException(500, "TS 转封装失败：" + r.stderr.decode("utf-8", "replace")[:300])
+            tmp.replace(out)
+        finally:
+            if tmp.is_file():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    _REMUX_CACHE[key] = (sig[0], sig[1], out)
+    return out
+
+
 @app.get("/api/local-video")
 def local_video(request: Request, path: str = Query(...)):
     p = Path(path)
     if not p.is_file():
         raise HTTPException(404, "文件不存在")
+    # .mp4 后缀也可能是 HLS 直接落盘的 TS 流；按内容嗅探，别信扩展名。
+    if _looks_mpegts(p):
+        p = _mp4_for_ts(p)
     mime = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
             ".mkv": "video/x-matroska", ".ts": "video/mp2t"}.get(p.suffix.lower(), "video/mp4")
     # 走自己实现的 Range：安卓端 starlette 0.27 的 FileResponse 不支持分段，
@@ -8428,7 +9089,73 @@ def _tag_family_map() -> dict[str, set[str]]:
         s = fam.setdefault(str(canon), set())
         s.add(str(canon))
         s.add(str(name))
+    # 让别名键（简体显示名等）也指向同一族，合集里存的是显示名时也能命中
+    for name, canon in alias.items():
+        fam.setdefault(str(name), set()).update(fam.get(str(canon), {str(canon)}))
     return fam
+
+
+def _ensure_auto_tag_colls(pairs: list[tuple[str, Any]]) -> int:
+    """给每对 (视频路径, 标签列表) 确保每个标签都有一个单标签自动合集。
+
+    成员仍由 _tag_coll_items 按标签实时算出，所以视频改标签会自动同步；
+    已有单标签合集（手动或自动）会复用，不重复创建。
+    """
+    data = _tag_colls()
+    fam = _tag_family_map() if _tag_cache.get("alias") else {}
+    by_tag: dict[str, dict[str, Any]] = {}
+    for c in data:
+        ct = [str(x) for x in (c.get("tags") or []) if str(x).strip()]
+        if len(ct) != 1:
+            continue
+        ct0 = ct[0]
+        for k in (fam.get(ct0) or {ct0}) | {ct0}:
+            by_tag.setdefault(k, c)
+    created = 0
+    for path, tags in pairs:
+        if not path or not isinstance(tags, list):
+            continue
+        vals: list[str] = []
+        for raw in tags:
+            t = str(raw or "").strip().lstrip("#").strip()
+            if t and t not in vals and len(t) <= 80:
+                vals.append(t)
+        for tag in vals[:80]:
+            if tag in by_tag or (fam and any(k in by_tag for k in (fam.get(tag) or {tag}))):
+                continue
+            c = {"id": uuid.uuid4().hex[:12], "name": tag[:60], "tags": [tag],
+                 "pinned": [], "excluded": [], "at": time.time(), "auto": True}
+            data.append(c)
+            created += 1
+            for k in (fam.get(tag) or {tag}) | {tag}:
+                by_tag[k] = c
+    if created:
+        _save_tag_colls(data)
+    return created
+
+
+def _auto_tag_colls_for(path: str, tags: Any) -> int:
+    """下载/改标签后调用：只给这条视频的标签补齐自动合集。"""
+    if not path or not isinstance(tags, list) or not tags:
+        return 0
+    return _ensure_auto_tag_colls([(str(path), tags)])
+
+
+TAG_AUTO_BACKFILL_FLAG = DATA_DIR / "tag_colls_auto_v1.flag"
+
+
+def _auto_tag_colls_backfill() -> int:
+    """老下载库一次性回填：给所有带标签的下载记录补上自动标签合集。"""
+    if TAG_AUTO_BACKFILL_FLAG.exists():
+        return 0
+    pairs = [(str(d.get("path") or ""), list(d.get("tags") or []))
+             for d in (_state.get("downloads") or []) if d.get("tags")]
+    created = _ensure_auto_tag_colls(pairs)
+    try:
+        TAG_AUTO_BACKFILL_FLAG.write_text("v1", "utf-8")
+    except Exception:
+        pass
+    return created
 
 
 def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
@@ -8517,12 +9244,14 @@ async def download_tags_set(body: dict[str, Any]):
     if body.get("restore"):
         tags = await _tags_orig_of(d)
         d["tags"] = list(tags)
+        _auto_tag_colls_for(str(d.get("path") or ""), d["tags"])
         save_state()
         return {"ok": True, "restored": True, "path": str(d.get("path") or ""),
                 "tags": list(tags), "labels": [tag_label(t) for t in tags],
                 "orig": list(tags)}
     tags = _norm_tag_list(body.get("tags"))
     d["tags"] = tags
+    _auto_tag_colls_for(str(d.get("path") or ""), d["tags"])
     save_state()
     return {"ok": True, "path": str(d.get("path") or ""), "tags": tags,
             "labels": [tag_label(t) for t in tags]}
@@ -8531,11 +9260,16 @@ async def download_tags_set(body: dict[str, Any]):
 @app.get("/api/tag-colls")
 async def tag_colls_list():
     """标签本地合集 + 每个合集当前的成员（从下载库现算，不另存一份）。"""
+    try:
+        _auto_tag_colls_backfill()
+    except Exception as exc:
+        _say(f"自动标签合集回填失败：{exc}")
     out = []
     for c in _tag_colls():
         items = _tag_coll_items(c)
         out.append({"id": c.get("id") or "", "name": c.get("name") or "未命名合集",
                     "tags": c.get("tags") or [], "at": c.get("at") or 0,
+                    "auto": bool(c.get("auto") or False),
                     "count": len(items), "items": items})
     return {"colls": out}
 
@@ -8861,6 +9595,22 @@ def _grab_thumb(path: str, mtime: int, at: float = 8.0) -> Path | None:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+    # 特殊编码 / 坏帧实在抽不出来，也别让整组封面空着：给一张统一占位图
+    try:
+        r = subprocess.run(
+            [ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x20202a:s=320x180",
+             "-frames:v", "1", "-q:v", "5", str(tmp)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=20, creationflags=_NO_WIN)
+        if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 100:
+            try:
+                tmp.replace(out)
+            except OSError:
+                pass
+            _THUMB_MEM[key] = out
+            return out
+    except Exception:
+        pass
     return None
 
 
@@ -9066,7 +9816,11 @@ def _fit_window(marker: str = "Han1meViewer PC", w: int = 1440, h: int = 900) ->
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     cw, ch = rect.right - rect.left, rect.bottom - rect.top
-    if cw >= target_w * 0.98 and ch >= target_h * 0.98:
+    # 尺寸够大但位置在屏幕外（Edge 记住了跨屏/负坐标）也要纠正，
+    # 否则窗口整个跑到工作区右边，用户看不到也点不着。
+    offscreen = (rect.right <= ox or rect.left >= ox + avail_w or
+                 rect.bottom <= oy or rect.top >= oy + avail_h)
+    if cw >= target_w * 0.98 and ch >= target_h * 0.98 and not offscreen:
         return
     x = ox + max(0, (avail_w - target_w) // 2)
     y = oy + max(0, (avail_h - target_h) // 3)
@@ -9415,11 +10169,38 @@ def _run_native_window(url: str, port: int) -> None:
     if "x" in geo and "y" in geo:
         kwargs.update(x=geo["x"], y=geo["y"])
 
+    # 任务栏图标固定成红色 H：直接给窗口发 WM_SETICON，并跟 pythonw 快捷方式保持同组
+    def _apply_win_icon() -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            u.FindWindowW.restype = wintypes.HWND
+            u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            u.LoadImageW.restype = wintypes.HANDLE
+            u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            u.SendMessageW.restype = wintypes.LPARAM
+            hwnd = u.FindWindowW(None, "Han1meViewer PC")
+            ico = STATIC_DIR / "icon-h.ico"
+            if not hwnd or not ico.exists():
+                return
+            for cid, sz in ((0, (16, 16)), (1, (256, 256))):
+                h = u.LoadImageW(None, str(ico), 1, sz[0], sz[1], 0x10)  # IMAGE_ICON | LR_LOADFROMFILE
+                if h:
+                    u.SendMessageW(hwnd, 0x0080, cid, h)  # WM_SETICON
+        except Exception:
+            pass
+
+    _apply_win_icon()
     api = _WinApi()
     win = webview.create_window("Han1meViewer PC", url, js_api=api, **kwargs)
     _WIN["win"] = win
 
     def _on_shown() -> None:
+        _apply_win_icon()
+        import threading
+        threading.Timer(0.6, _apply_win_icon).start()
         _focus_app_window("Han1meViewer PC")
 
     def _on_closing() -> Any:
@@ -9444,6 +10225,27 @@ def _run_native_window(url: str, port: int) -> None:
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(dbg_port)
         _say(f"调试端口已开：{dbg_port}")
 
+    # pywebview 把 AreDefaultContextMenusEnabled 绑在 debug 上，debug=False 时
+    # 连输入框的右键「粘贴 / 复制」都没有；这里只把内置右键菜单打开，不开 devtools。
+    def _enable_context_menu():
+        try:
+            import webview.platforms.edgechromium as _ec
+            for obj in vars(_ec).values():
+                if isinstance(obj, type) and hasattr(obj, "on_webview_ready"):
+                    _orig = obj.on_webview_ready
+                    def _wrap(self, sender, args, _orig=_orig):
+                        _orig(self, sender, args)
+                        try:
+                            sender.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+                        except Exception:
+                            pass
+                    obj.on_webview_ready = _wrap
+                    return True
+        except Exception:
+            pass
+        return False
+
+    _enable_context_menu()
     _say("开原生窗口（WebView2）")
     webview.start(
         gui="edgechromium",

@@ -2,16 +2,42 @@ const view = document.getElementById('view');
 const player = document.getElementById('player');
 const videoEl = document.getElementById('videoEl');
 const qualitySelect = document.getElementById('qualitySelect');
-const state = { page: 1, query: '', tags: [], genre: '', sort: '', maxPage: 1, current: null, stack: [], dlGenre: '', dlPage: 'done' };
+const state = { page: 1, query: '', tags: [], genre: '', sort: '', date: '', duration: '', stype: 'video', maxPage: 1, current: null, stack: [], dlGenre: '', dlPage: 'done' };
 // 当前站点是 hanime19 直连镜像：没有登录区，订阅/收藏/历史/清单都记在本机
 let MIRROR = false;
 // 本地已下载库索引：code -> { qualities:Set(清晰度), done:Set, busy:Set }
 // 详情页「下载」按钮用它把已下过的清晰度标出来，免得用户不知道自己下过。
 let _dlLibByCode = null;
+let _dlLibByTitle = null;
 let _dlLibAt = 0;
-const dlLibFor = code => {
+// 链接下载的记录 code 是空的，站点却按 code 认已下载 —— 认不出来。
+// 但详情页的日文原题跟下载记录标题（去清晰度后缀）是一致的，用归一化标题兜底。
+const _dlNormTitle = t => String(t || '')
+  .replace(/\.(mp4|mkv|ts|avi|flv|webm)$/i, '')
+  .replace(/[_\s]*(2160p|1080p|720p|480p|360p|4k)$/i, '')
+  .replace(/[\s\u3000]+/g, '')
+  .toLowerCase();
+const _emptyDlLib = () => ({ done: new Set(), busy: new Set() });
+// 链接下载的 quality 字段是空的，清晰度其实写在文件名末尾（xxx_1080p.mp4）。
+// 建索引时从这里补回来，否则空串会塞进 done 集合，导致选任何档都误报已下载。
+const _qFromName = n => {
+  const s = String(n || '').replace(/\.(mp4|mkv|ts|avi|flv|webm)$/i, '');
+  const m = s.match(/(2160p|1080p|720p|480p|360p|4k)$/i);
+  if (!m) return '';
+  const q = m[1].toLowerCase();
+  return q === '4k' ? '2160p' : q;
+};
+const dlLibFor = (code, title) => {
   const m = _dlLibByCode || new Map();
-  return m.get(String(code)) || { done: new Set(), busy: new Set() };
+  const byCode = m.get(String(code == null ? '' : code));
+  if (byCode && (byCode.done.size || byCode.busy.size)) return byCode;
+  // code 是空的（链接下载）或对不上：按归一化标题找
+  const nt = _dlNormTitle(title);
+  if (nt && _dlLibByTitle) {
+    const byTitle = _dlLibByTitle.get(nt);
+    if (byTitle) return byTitle;
+  }
+  return byCode || _emptyDlLib();
 };
 // 后端把进度塞在状态字符串里：'downloading 12345/67890'，不能拿全等去比。
 const dlIsBusy = st => {
@@ -24,19 +50,36 @@ const refreshDlLib = async () => {
   try {
     const d = await api('/api/downloads');
     const m = new Map();
+    const tm = new Map();
     (d.items || []).forEach(x => {
-      const c = String(x.code || '');
-      if (!c) return;
-      const e = m.get(c) || { done: new Set(), busy: new Set() };
       // 清晰度大小写不统一（2160P / 2160p），比对时都压成小写
-      const q = String(x.quality || '');
-      const k = q.toLowerCase();
-      if (String(x.status) === 'done' && x.exists !== false) e.done.add(k);
-      else if (dlIsBusy(x.status)) e.busy.add(k);
-      m.set(c, e);
+      // quality 空就从文件名末尾补（链接下载那批），别让空串进 done 集合
+      const k = (String(x.quality || '') || _qFromName(x.name || x.title)).toLowerCase();
+      const isDone = String(x.status) === 'done' && x.exists !== false;
+      const isBusy = dlIsBusy(x.status);
+      if (!isDone && !isBusy) return;
+      const e = _emptyDlLib();
+      if (isDone) e.done.add(k); else e.busy.add(k);
+      const c = String(x.code || '');
+      if (c) {
+        const old = m.get(c) || _emptyDlLib();
+        old.done.forEach(v => e.done.add(v));
+        old.busy.forEach(v => e.busy.add(v));
+        m.set(c, e);
+      }
+      // 标题索引：链接下载的 code 空，靠日文原题认
+      const nt = _dlNormTitle(x.title || x.name || '');
+      if (nt) {
+        const old = tm.get(nt) || _emptyDlLib();
+        old.done.forEach(v => e.done.add(v));
+        old.busy.forEach(v => e.busy.add(v));
+        tm.set(nt, e);
+      }
     });
     _dlLibByCode = m;
+    _dlLibByTitle = tm;
     _dlLibAt = Date.now();
+    if (typeof applyDlMarks === 'function') applyDlMarks();
   } catch (_) {}
 };
 // 详情页「下载」按钮文案：当前清晰度已下载 → ✓ 已下载；在下载 → ⏬ 下载中；否则 ⬇ 下载
@@ -48,7 +91,11 @@ const dlPickedSource = (vid) => {
   const idx = Number((sel || {}).value) || 0;
   return ((vid && vid.sources) || [])[idx] || null;
 };
-const dlHas = (set, q) => set.has(String(q).toLowerCase()) || set.has(String(q)) || set.has('');
+const dlHas = (set, q) => {
+  const s = String(q || '');
+  if (!s) return false; // 空串不再当通配符：只下过 1080P，选 720P 就不该亮已下载
+  return set.has(s.toLowerCase()) || set.has(s);
+};
 // 库里已经有这部片（哪怕别的清晰度）= 后端不会再下一份，按钮就不该装作没下过。
 // 返回应该显示的清晰度：当前档优先，否则拿库里已有的那档。
 const dlDoneQ = (lib, q) => {
@@ -68,7 +115,7 @@ const dlBtnLabel = (may) => {
   if (!vid) return '⬇ 下载';
   const s = dlPickedSource(vid);
   const q = (s && s.quality) || '';
-  const lib = dlLibFor(vid.code);
+  const lib = dlLibFor(vid.code, vid.title);
   if (dlHas(lib.busy, q)) return '⏬ 下载中…';
   if (dlHas(lib.done, q)) return `✓ 已下载${q ? ' ' + q : ''}`;
   return '⬇ 下载';
@@ -78,9 +125,18 @@ const syncDlBtn = (may) => {
   if (!b) return;
   const vid = dlVideo(may);
   if (!vid) return;
+  if (!(vid.sources || []).length) {
+    b.textContent = '⬇ 下载';
+    b.classList.remove('dl-done', 'dl-busy');
+    b.title = '这部没有可用的片源';
+    b.disabled = true;
+    const tip = document.getElementById('qdlTip');
+    if (tip) tip.textContent = '暂无可用片源';
+    return;
+  }
   const s = dlPickedSource(vid);
   const q = (s && s.quality) || '';
-  const lib = dlLibFor(vid.code);
+  const lib = dlLibFor(vid.code, vid.title);
   const done = dlHas(lib.done, q);
   const busy = !done && dlHas(lib.busy, q);
   const other = done ? [] : dlOtherQ(lib, q);
@@ -176,7 +232,19 @@ const jumpLabel = i => { const t = fmtStep(jumpSteps[i]); return i < 3 ? '«' + 
 const jumpTitle = i => (i < 3 ? '后退 ' : '前进 ') + fmtStep(jumpSteps[i]) + '（左键跳转，右键单击改秒数）';
 const jumpStepValue = i => (i < 3 ? -1 : 1) * jumpSteps[i];
 
+let _dlApiCache = { at: 0, data: null };
+// 标签合集列表（/api/tag-colls 3MB+）：切回标签页先用内存里的，免得每次等网络
+let _tcCache = { at: 0, data: null };
+async function dlApiGet() {
+  const now = Date.now();
+  if (_dlApiCache.data && now - _dlApiCache.at < 1000) return _dlApiCache.data;
+  const d = await api('/api/downloads');
+  _dlApiCache = { at: Date.now(), data: d };
+  return d;
+}
 async function api(path, opts) {
+  // 任何写操作后，下一次下载页读取都强制走后端，不拿短缓存
+  if (opts && opts.method && opts.method.toUpperCase() !== 'GET') { _dlApiCache.at = 0; _tcCache.at = 0; }
   // 带 JSON body 的 POST 一律补上 Content-Type。少写一次后端就认不出 body
   // （FastAPI 会把它当成字符串，报 dict_type 422），这种漏一个按钮就失灵。
   const o = opts ? { ...opts } : {};
@@ -191,6 +259,69 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 // 本地文件的封面是本站相对路径（/api/local-thumb?…），不能再套一层代理
 const imgSrc = u => !u ? '' : (/^\/(?!\/)/.test(u) ? u : `/api/img?url=${encodeURIComponent(u)}`);
 
+// 网页视频卡片预览图上的「已下载」角标：按 code 或归一化标题查本地下载库
+const _dlMarkHtml = (code, title, dl) => {
+  // 服务端随 /api/home、/api/search 直接下发已下载档位，首屏就有角标，不等 /api/downloads
+  let q;
+  if (Array.isArray(dl)) q = dl.find(Boolean) || (dl.length ? '' : null);
+  if (q === undefined) {
+    const lib = dlLibFor(code, title);
+    q = [...lib.done].find(Boolean) || (lib.done.has('') ? '' : null);
+  }
+  if (q !== null) {
+    const ql = String(q || '').toLowerCase();
+    // 角标一律中文，不露 1080P / 4K 这类英文
+    const qc = /2160|4k/.test(ql) ? '超清' : /1080/.test(ql) ? '高清' : /720/.test(ql) ? '标清' : /480/.test(ql) ? '普清' : '';
+    const t = `✓ 已下载${qc ? ' ' + qc : ''}`;
+    return `<span class="dl-mark done" title="${esc(t)}">${esc(t)}</span>`;
+  }
+  if (dlLibFor(code, title).busy.size) return '<span class="dl-mark busy" title="下载中">⏬ 下载中</span>';
+  return '';
+};
+// 每次渲染列表都给已渲染的卡片补角标；下载库没加载好就等下一次，不再一次失败锁死
+const applyDlMarks = () => {
+  // 下载库还没加载好：保留服务端随卡片下发的角标，别乱删
+  if (!_dlLibByCode) return;
+  document.querySelectorAll('#view .card[data-code]').forEach(card => {
+    const thumb = card.querySelector('.thumb');
+    if (!thumb) return;
+    const html = _dlMarkHtml(card.dataset.code, (card.querySelector('.card-title') || {}).textContent || '');
+    const old = thumb.querySelector('.dl-mark');
+    if (!html) {
+      // 旧的「下载中」已不在忙碌集合里就摘掉；服务端下发的「已下载」留着
+      if (old && old.classList.contains('busy')) old.remove();
+      return;
+    }
+    const box = document.createElement('span');
+    box.innerHTML = html;
+    const fresh = box.firstElementChild;
+    if (!fresh) return;
+    if (old) {
+      if (old.className !== fresh.className || old.textContent !== fresh.textContent) old.replaceWith(fresh);
+    } else {
+      thumb.appendChild(fresh);
+    }
+  });
+};
+// 右键下载入队后，卡片左下角的「下载中」角标要马上出现，完了自动换回「已下载」
+let dlMarkTimer = 0;
+const stopDlMarkPoll = () => { if (dlMarkTimer) { clearInterval(dlMarkTimer); dlMarkTimer = 0; } };
+const startDlMarkPoll = () => {
+  if (dlMarkTimer) return;
+  dlMarkTimer = setInterval(async () => {
+    if (!document.querySelector('#view .card[data-code]')) { stopDlMarkPoll(); return; }
+    _dlLibAt = 0;
+    await refreshDlLib();
+    applyDlMarks();
+    const anyBusy = !!(_dlLibByCode && [..._dlLibByCode.values()].some(v => v && v.busy && v.busy.size));
+    if (!anyBusy) stopDlMarkPoll();
+  }, 3000);
+};
+const ensureDlLib = () => {
+  if (_dlLibByCode && Date.now() - _dlLibAt < 15000) { applyDlMarks(); return; }
+  refreshDlLib().then(applyDlMarks);
+};
+
 function cardHtml(item) {
   const noCover = !item.cover;
   const noMissTxt = item.no_mirror ? '镜像上没有这部' : '封面未同步';
@@ -200,6 +331,7 @@ function cardHtml(item) {
         ? `<div class="thumb-miss"><span>${noMissTxt}</span></div>`
         : `<img loading="lazy" src="${esc(imgSrc(item.cover))}" alt="${esc(item.title)}" onload="thumbFit(this)" />`}
       ${item.duration ? `<span class="duration">${esc(item.duration)}</span>` : ''}
+      ${_dlMarkHtml(item.code, item.title, item.dl)}
       <button class="fav ${item.favorite ? 'on' : ''}" data-fav="${esc(item.code)}" title="收藏">★</button>
       <button class="pick" data-pick="${esc(item.code)}" title="选择这条"></button>
     </div>
@@ -260,6 +392,7 @@ function wireFillBar(items, rerender) {
 }
 
 function gridHtml(items, extra) {
+  ensureDlLib();
   return items.length
     ? `<div class="grid${extra ? ' ' + extra : ''}">${items.map(cardHtml).join('')}</div>`
     : `<div class="empty">这里还没有内容</div>`;
@@ -556,11 +689,85 @@ async function batchDownload() {
   }
 }
 
+
+// 搜索页「下载作者全部」：收集所有分页的 code，走批量下载接口。
+// 用法场景：点详情页作者名 -> showSearch(v.artist) -> 结果全是这位作者的作品。
+async function downloadAuthorAll(q, genre, sort, firstItems, maxPage, anchor) {
+  // 注意：按钮在第 2 页以后点时，firstItems 是「当前页」而不是第 1 页。
+  // 所以这里一律自己从第 1 页抓到 maxPage，绝不拿调用方传来的当前页当第 1 页种子，
+  // 否则第 1 页会被整页漏掉。firstItems 只作为接口全挂时的兜底。
+  let items = [];
+  const seen = new Set();
+  for (let p = 1; p <= (maxPage || 1); p++) {
+    try {
+      const qs = new URLSearchParams({ q, page: String(p) });
+      if (genre) qs.set('genre', genre);
+      if (sort) qs.set('sort', sort);
+      const d = await api('/api/search?' + qs.toString());
+      for (const it of (d.items || [])) {
+        const c = String(it.code);
+        if (c && !seen.has(c)) { seen.add(c); items.push(it); }
+      }
+    } catch (e) { /* 单页失败就跳过，不打断整批 */ }
+  }
+  // 一页都没抓到（比如搜索接口临时全挂）才退回调用方传入的当前页，至少别让用户白点
+  if (!items.length) {
+    items = (firstItems || []).slice();
+    for (const it of items) seen.add(String(it.code));
+  }
+  const codes = items.map(x => String(x.code)).filter(Boolean);
+  if (!codes.length) { toast('没有可下载的视频'); return; }
+  window.__dlAuthorQ = '';
+  const ok = await askConfirm({
+    anchor,
+    title: `下载「${q}」的全部 ${codes.length} 部影片？`,
+    body: `清晰度：<select id="dlAuthorQuality" class="ask-quality" onchange="window.__dlAuthorQ=this.value">` +
+      `<option value="">最高（推荐）</option><option value="1080P">1080P</option>` +
+      `<option value="720P">720P</option><option value="480P">480P</option></select>` +
+      `<br>会依次排队下载，已经在库里或正在下载的会跳过。`,
+    okText: `开始下载（${codes.length}）`,
+    cancelText: '先不动',
+    danger: true
+  });
+  if (!ok) return;
+  const qsel = document.getElementById('dlAuthorQuality');
+  const quality = (qsel ? qsel.value : '') || window.__dlAuthorQ || '';
+  anchor.disabled = true;
+  anchor.textContent = '提交中…';
+  try {
+    const d = await api('/api/download/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        codes,
+        items: items.map(x => ({ code: String(x.code), title: x.title || '' })),
+        quality
+      })
+    });
+    const dup = d.duplicates || [], bad = d.failed || [];
+    if (dup.length) toast(`已加入 ${d.count} 个任务，${dup.length} 个重复已跳过`, 5200);
+    else if (bad.length) toast(`已加入 ${d.count} 个任务，${bad.length} 个失败（${bad[0].reason}）`, 5200);
+    else toast(`已加入 ${d.count} 个下载任务，按顺序排队下载`, 5200);
+  } catch (e) {
+    anchor.disabled = false;
+    anchor.textContent = '⬇ 下载作者全部';
+    toast('提交失败：' + e.message, 5200);
+  }
+}
+
 // 页面渲染序号：每次 pushView（换页）加一。
 // 渲染函数开头记下自己的 mySeq，await 回来后对不上就说明用户已经切走了 —— 这次结果直接丢掉，
 // 绝不再写 view.innerHTML。没有这道闸，慢接口（订阅 / 收藏 / 历史）回来时会把新页面整块盖掉。
 let viewSeq = 0;
+// 离开播放器 / 删除文件前先把 <video> 源卸掉，Windows 上不然文件句柄一直被占，删会报 WinError 32
+function releasePlayerFile() {
+  try {
+    const dv = document.getElementById('detailVideo');
+    if (dv) { try { dv.pause(); } catch (e) {} dv.removeAttribute('src'); dv.load(); }
+  } catch (e) {}
+}
 function pushView(name) {
+  releasePlayerFile();
   viewSeq++;
   stopDlBtnPoll();
   if (accPollTimer) { clearInterval(accPollTimer); accPollTimer = null; }
@@ -597,14 +804,13 @@ const savedDlView = (() => {
 // 合集封面：用户在页面上指定的封面文件，键是「类型|||文件夹名」，值是该文件的路径
 // 后端存在 data/covers.json，随 /api/downloads 一起回来
 state.covers = state.covers || {};
-function pickCover(key, list) {
+function pickCovers(key, list) {
   const pk = (state.covers || {})[key];
-  if (pk) {
-    const hit = list.find(x => x.path === pk && x.cover);
-    if (hit) return hit;
-  }
-  return list.find(x => x.cover) || list[0];
+  const withCov = list.filter(x => x.cover);
+  const pin = pk ? withCov.find(x => x.path === pk) : null;
+  return pin ? [pin, ...withCov.filter(x => x !== pin)] : withCov;
 }
+function pickCover(key, list) { return pickCovers(key, list)[0] || list[0]; }
 // 下载页的搜索词：只过滤下载页（链接下载、详情页都不受影响），空串表示不过滤
 function dlQuery() {
   return String(state.dlQ || '').trim().toLowerCase();
@@ -683,6 +889,15 @@ function dlSortMode() {
   try { v = localStorage.getItem('dlSort') || 'time'; } catch (e) {}
   return DL_SORTS.some(x => x[0] === v) ? v : 'time';
 }
+function dlCollSortOf(key) {
+  if (key) {
+    try {
+      const v = localStorage.getItem('dlCollSort:' + key);
+      if (v && DL_SORTS.some(x => x[0] === v)) return v;
+    } catch (e) {}
+  }
+  return dlSortMode();
+}
 function dlSortLabel(mode) {
   const hit = DL_SORTS.find(x => x[0] === mode);
   return hit ? hit[1] : DL_SORTS[0][1];
@@ -692,7 +907,27 @@ function dlSorted(list, mode) {
   const at = x => Number(x.at || x.started || 0);
   const sz = x => Number(x.size || 0);
   const nm = x => String(x.title || x.name || '');
-  const byName = (a, b) => nm(a).localeCompare(nm(b), 'zh');
+  const cnNum = s => {
+    const d = { 零:0, 〇:0, 一:1, 二:2, 两:2, 三:3, 四:4, 五:5, 六:6, 七:7, 八:8, 九:9 };
+    const u = { 十:10, 百:100, 千:1000 };
+    let total = 0, sec = 0, num = 0;
+    for (const ch of s) {
+      if (d[ch] !== undefined) num = d[ch];
+      else if (u[ch]) { sec += (num || 1) * u[ch]; num = 0; if (u[ch] === 1000) { total += sec; sec = 0; } }
+      else return null;
+    }
+    return total + sec + num;
+  };
+  const epNum = s => {
+    const m = String(s || '').match(/第?([零〇一二两三四五六七八九十百千\d]+)[集话期章回]/);
+    if (!m) return null;
+    return /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : cnNum(m[1]);
+  };
+  const byName = (a, b) => {
+    const x = nm(a), y = nm(b), nx = epNum(x), ny = epNum(y);
+    if (nx !== null && ny !== null && nx !== ny) return nx - ny;
+    return x.localeCompare(y, 'zh', { numeric: true });
+  };
   if (mode === 'timeOld') return arr.sort((a, b) => at(a) - at(b) || byName(a, b));
   if (mode === 'size') return arr.sort((a, b) => sz(b) - sz(a) || at(b) - at(a));
   if (mode === 'sizeOld') return arr.sort((a, b) => sz(a) - sz(b) || at(a) - at(b));
@@ -706,6 +941,8 @@ function gkey(x) {
     (((x.folder || '').trim()) || baseTitle(x.title || x.name || '') || (x.author || '未归类'));
 }
 function gFolder(k) { return (k || '').split('|||')[1] || ''; }
+function gFolderShort(k) { return (k || '').split('|||').slice(-1)[0] || ''; }
+function subKeyOf(x) { return x.subfolder ? gkey(x) + '|||' + x.subfolder : gkey(x); }
 function gGenre(k) { return (k || '').split('|||')[0] || ''; }
 // 下载页的重画序号：并发重画时只让「最后一次」落盘，否则先发起的那次晚到会把新结果盖掉
 let dlRenderSeq = 0;
@@ -765,12 +1002,7 @@ function groupViewOf(key) {
 async function showHome() {
   pushView('home');
   const mySeq = viewSeq;
-  view.innerHTML = `<div class="loading">正在加载首页…</div>`;
-  try {
-    const d = await api('/api/home');
-    if (mySeq !== viewSeq) return;
-    // 每组标题右侧的「查看更多 ›」：后端 parse_home 把原站那条链接拆成了 sort / genre，
-    // 点一下就是原站对应的检索页。moreList 按 index 存，按钮只带序号，不用把 json 塞进属性。
+  const _renderHome = d => {
     const moreList = d.sections.map(s => s.more || null);
     view.innerHTML = `<h1>首页 <small style="font-size:12px;color:var(--muted)">来源：${esc(d.base)}</small></h1>` +
       d.sections.map((s, i) => `<section class="section"><h2>${esc(s.title)}` +
@@ -783,11 +1015,24 @@ async function showHome() {
         ev.stopPropagation();
         const m = moreList[Number(b.dataset.more)];
         if (!m) return;
-        showSearch('', 1, [], m.genre || '', m.sort || '');
+        showSearch('', 1, [], m.genre || '', m.sort || '', { date: '', duration: '', stype: 'video' });
       };
     });
+  };
+  // 先秒开上次缓存的首页，再后台拉新的；站点再慢也不空转
+  try {
+    const c = JSON.parse(localStorage.getItem('homeCache_v1') || 'null');
+    if (c && Array.isArray(c.sections) && c.sections.length) _renderHome(c);
+  } catch (e) {}
+  if (!view.querySelector('.section')) view.innerHTML = `<div class="loading">正在加载首页…</div>`;
+  try {
+    const d = await api('/api/home');
+    if (mySeq !== viewSeq) return;
+    try { localStorage.setItem('homeCache_v1', JSON.stringify(d)); } catch (e) {}
+    _renderHome(d);
   } catch (e) {
     if (mySeq !== viewSeq) return;
+    if (view.querySelector('.section')) return;
     view.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
     if ((view.textContent || '').includes('站点请求失败') || (view.textContent || '').includes('502')) {
       setTimeout(() => showOfflineHome(), 100);
@@ -837,13 +1082,150 @@ const sortLabel = s => SORT_CN[s] || String(s || '')
   .replace(/傳/g, '传').replace(/觀/g, '观').replace(/們/g, '们')
   .replace(/這/g, '这').replace(/開/g, '开').replace(/週/g, '周');
 
-async function showSearch(q = '', page = 1, tagList = null, genre = null, sort = null) {
+// —— v410 搜索页筛选栏：照原站搜索页那一排（类型 / 标签 / 排序方式 / 发布日期 / 时长 / 搜索框 / 搜寻作者）——
+const SF_SORTS = [['最新上市', '最新上市'], ['最新上傳', '最新上传'], ['本日排行', '本日排行'], ['本週排行', '本周排行'], ['本月排行', '本月排行'], ['觀看次數', '观看次数'], ['讚好比例', '点赞比例'], ['時長最長', '时长最长'], ['他們在看', '他们在看']];
+const SF_DATES = [['', '全部'], ['過去 24 小時', '过去 24 小时'], ['過去 2 天', '过去 2 天'], ['過去 1 週', '过去 1 周'], ['過去 1 個月', '过去 1 个月'], ['過去 3 個月', '过去 3 个月'], ['過去 1 年', '过去 1 年']];
+const SF_DURS = [['', '全部'], ['1 分鐘 +', '1 分钟 +'], ['5 分鐘 +', '5 分钟 +'], ['10 分鐘 +', '10 分钟 +'], ['20 分鐘 +', '20 分钟 +'], ['30 分鐘 +', '30 分钟 +'], ['60 分鐘 +', '60 分钟 +'], ['0 - 10 分鐘', '0 - 10 分钟'], ['0 - 20 分鐘', '0 - 20 分钟']];
+const sfListLabel = (list, v) => { const hit = list.find(x => x[0] === v); return hit ? hit[1] : String(v || ''); };
+const sfItemsHtml = (list, cur) => list.map(([v, l]) => `<button type="button" class="sf-mi${v === cur ? ' on' : ''}" data-v="${esc(v)}">${esc(l)}</button>`).join('');
+
+function sfBarHtml() {
+  const gLabel = state.genre ? ((genreList.find(g => g.value === state.genre) || {}).label || state.genre) : '全部类型';
+  const artist = state.stype === 'artist';
+  const tn = (state.tags || []).length;
+  const dLabel = state.date ? sfListLabel(SF_DATES, state.date) : '';
+  const duLabel = state.duration ? sfListLabel(SF_DURS, state.duration) : '';
+  let dy = '全部', dm = '全部';
+  const ym = /^(\d{4}) 年(?: (\d{1,2}) 月)?$/.exec(state.date || '');
+  if (ym) { dy = ym[1] + ' 年'; dm = ym[2] ? ym[2] + ' 月' : '全部'; }
+  const years = '<option value="全部">全部年份...</option>' + Array.from({ length: 37 }, (_, i) => 2026 - i).map(y => `<option value="${y} 年"${y + ' 年' === dy ? ' selected' : ''}>${y} 年</option>`).join('');
+  const months = '<option value="全部">全部月份...</option>' + Array.from({ length: 12 }, (_, i) => i + 1).map(m => `<option value="${m} 月"${m + ' 月' === dm ? ' selected' : ''}>${m} 月</option>`).join('');
+  return `<div class="sfbar" id="sfBar">
+    <div class="sf-pop">
+      <button type="button" class="sf-genre" id="sfGenreBtn" title="按影片类型筛选">${esc(gLabel)} <i>▾</i></button>
+      <div class="sf-menu hidden" id="sfGenreMenu">${sfItemsHtml([['', '全部']].concat(genreList.map(g => [g.value, g.label])), state.genre || '')}</div>
+    </div>
+    <button type="button" class="sf-btn${tn ? ' on' : ''}" id="sfTagsBtn" title="打开站内标签面板">标签${tn ? ` (${tn})` : ''} ▾</button>
+    <div class="sf-pop">
+      <button type="button" class="sf-btn${state.sort ? ' on' : ''}" id="sfSortBtn" title="排序方式">${state.sort ? esc(sfListLabel(SF_SORTS, state.sort)) : '排序方式'} ▾</button>
+      <div class="sf-menu hidden" id="sfSortMenu">${sfItemsHtml(SF_SORTS, state.sort || '')}</div>
+    </div>
+    <div class="sf-pop">
+      <button type="button" class="sf-btn${state.date ? ' on' : ''}" id="sfDateBtn" title="发布日期">${esc(dLabel || '发布日期')} ▾</button>
+      <div class="sf-menu hidden sf-datemenu" id="sfDateMenu">
+        ${sfItemsHtml(SF_DATES, state.date || '')}
+        <div class="sf-sep"></div>
+        <div class="sf-datepick"><select id="sfDateYear" title="年份">${years}</select><select id="sfDateMonth" title="月份">${months}</select></div>
+        <button type="button" class="sf-apply" id="sfDateApply">显示搜索结果</button>
+      </div>
+    </div>
+    <div class="sf-pop">
+      <button type="button" class="sf-btn${state.duration ? ' on' : ''}" id="sfDurBtn" title="时长">${esc(duLabel || '时长')} ▾</button>
+      <div class="sf-menu hidden" id="sfDurMenu">${sfItemsHtml(SF_DURS, state.duration || '')}</div>
+    </div>
+    <span class="sf-search"><input id="sfQuery" type="text" value="${esc(state.query || '')}" placeholder="${artist ? '输入作者名，按回车搜索' : '搜索'}" autocomplete="off" /><button type="button" id="sfGo" title="搜索">🔍</button></span>
+    <button type="button" class="sf-btn sf-artist${artist ? ' on' : ''}" id="sfArtistBtn" title="${artist ? '切回影片搜索' : '按作者名搜寻'}">👤 ${artist ? '搜寻影片' : '搜寻作者'}</button>
+  </div>`;
+}
+
+let _sfDocBound = false;
+function _sfCloseMenus() { view.querySelectorAll('.sf-menu').forEach(m => m.classList.add('hidden')); }
+function _sfOpts() { return { date: state.date || '', duration: state.duration || '', stype: state.stype === 'artist' ? 'artist' : 'video' }; }
+
+function bindSfBar() {
+  if (!document.getElementById('sfBar')) return;
+  if (!_sfDocBound) {
+    _sfDocBound = true;
+    document.addEventListener('click', e => {
+      if (!document.getElementById('sfBar')) return;
+      if (e.target && e.target.closest && e.target.closest('.sf-pop')) return;
+      _sfCloseMenus();
+    });
+  }
+  const q = state.query || '';
+  const qi = document.getElementById('sfQuery');
+  const go = () => {
+    const v = (qi ? qi.value : '').trim();
+    _sfCloseMenus();
+    if (state.stype === 'artist') {
+      if (!v) { toast('先输入作者名'); if (qi) qi.focus(); return; }
+      showSearch(v, 1, [], '', '', { date: state.date || '', duration: state.duration || '', stype: 'artist' });
+    } else {
+      showSearch(v, 1, [], state.genre, state.sort, { date: state.date || '', duration: state.duration || '', stype: 'video' });
+    }
+  };
+  if (qi) qi.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  const goBtn = document.getElementById('sfGo');
+  if (goBtn) goBtn.onclick = go;
+
+  const drop = (btnId, menuId) => {
+    const b = document.getElementById(btnId), m = document.getElementById(menuId);
+    if (!b || !m) return;
+    b.onclick = ev => {
+      ev.stopPropagation();
+      const willOpen = m.classList.contains('hidden');
+      _sfCloseMenus();
+      if (willOpen) m.classList.remove('hidden');
+    };
+  };
+  drop('sfGenreBtn', 'sfGenreMenu');
+  drop('sfSortBtn', 'sfSortMenu');
+  drop('sfDateBtn', 'sfDateMenu');
+  drop('sfDurBtn', 'sfDurMenu');
+
+  // 选影片筛选条件 = 回到「搜影片」；关键词 q 与另一个维度的已选值保留
+  const videoWith = over => {
+    _sfCloseMenus();
+    const g = ('genre' in over) ? over.genre : state.genre;
+    const s = ('sort' in over) ? over.sort : state.sort;
+    const f = { date: ('date' in over) ? over.date : (state.date || ''),
+                duration: ('duration' in over) ? over.duration : (state.duration || ''),
+                stype: 'video' };
+    showSearch(q, 1, q ? [] : (state.tags || []), g, s, f);
+  };
+  const bindMenu = (menuId, fn) => {
+    const m = document.getElementById(menuId);
+    if (!m) return;
+    m.querySelectorAll('[data-v]').forEach(b => b.onclick = ev => { ev.stopPropagation(); fn(b.dataset.v || ''); });
+  };
+  bindMenu('sfGenreMenu', v => videoWith({ genre: v }));
+  bindMenu('sfSortMenu', v => videoWith({ sort: v }));
+  bindMenu('sfDurMenu', v => videoWith({ duration: v }));
+  bindMenu('sfDateMenu', v => videoWith({ date: v }));
+
+  const dApply = document.getElementById('sfDateApply');
+  if (dApply) dApply.onclick = ev => {
+    ev.stopPropagation();
+    const y = (document.getElementById('sfDateYear') || {}).value || '全部';
+    const mo = (document.getElementById('sfDateMonth') || {}).value || '全部';
+    if (y === '全部') { toast('先在左边选年份，再选月份'); return; }
+    videoWith({ date: mo !== '全部' ? `${y} ${mo}` : y });
+  };
+
+  const tagsBtn = document.getElementById('sfTagsBtn');
+  if (tagsBtn) tagsBtn.onclick = () => { _sfCloseMenus(); toggleTagPanel(); };
+
+  const ab = document.getElementById('sfArtistBtn');
+  if (ab) ab.onclick = () => {
+    _sfCloseMenus();
+    const v = (qi ? qi.value : '').trim();
+    if (state.stype === 'artist') showSearch(v, 1, [], '', '', { date: state.date || '', duration: state.duration || '', stype: 'video' });
+    else showSearch(v, 1, [], '', '', { date: state.date || '', duration: state.duration || '', stype: 'artist' });
+  };
+}
+
+async function showSearch(q = '', page = 1, tagList = null, genre = null, sort = null, f = null) {
   q = q || '';
+  f = (f && typeof f === 'object') ? f : {};
   // 关键词模式与标签模式互斥：给了关键词就清空标签，给了标签就清空关键词
   const tags = q ? [] : (tagList !== null ? tagList.slice() : (state.tags || []));
   if (genre !== null) state.genre = genre || '';
   // sort 同样是「给了才生效」：从首页「查看更多」进来会带它，普通搜索一律清掉
   if (sort !== null) state.sort = sort || '';
+  // v410 筛选（日期 / 时长 / 搜作者）：给了 f 就按它设，没给就清空；翻页、移除标签、改筛选时把当前 f 带上
+  state.date = typeof f.date === 'string' ? f.date : '';
+  state.duration = typeof f.duration === 'string' ? f.duration : '';
+  state.stype = f.stype === 'artist' ? 'artist' : 'video';
   state.query = q;
   state.tags = tags;
   state.page = page;
@@ -851,18 +1233,65 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
   const mySeq = viewSeq;
   document.getElementById('globalSearch').value = q;
   document.getElementById('globalSearch').dispatchEvent(new Event('input'));
-  view.innerHTML = `<div class="loading">搜索中…</div>`;
+  view.innerHTML = `<div class="loading">${state.stype === 'artist' ? '寻找作者…' : '搜索中…'}</div>`;
+
+  // ── 搜寻作者（原站 type=artist）：列出作者卡片，点作者再看 TA 的全部作品 ──
+  if (state.stype === 'artist') {
+    if (!q) {
+      state.maxPage = 1;
+      view.innerHTML = sfBarHtml() + `
+        <div id="tagPanel" class="tagpanel hidden"></div>
+        <div class="empty">输入作者名后按回车或点 🔍，就能按作者找人</div>`;
+      bindSfBar();
+      const qi0 = document.getElementById('sfQuery');
+      if (qi0) setTimeout(() => { try { qi0.focus(); } catch (e) {} }, 0);
+      return;
+    }
+    try {
+      const aqs = new URLSearchParams({ q, page: String(page), type: 'artist' });
+      const ad = await api(`/api/search?${aqs.toString()}`);
+      if (mySeq !== viewSeq) return;
+      state.maxPage = ad.maxPage || 1;
+      if (page > state.maxPage && state.maxPage >= 1) return showSearch(q, state.maxPage, [], '', '', _sfOpts());
+      const arts = ad.artists || [];
+      view.innerHTML = sfBarHtml() + `
+        <div id="tagPanel" class="tagpanel hidden"></div>
+        <div class="sf-meta"><span class="hint">作者搜索「<b>${esc(q)}</b>」· 找到 ${arts.length} 位作者 · 点作者看 TA 的全部作品</span></div>
+        ${arts.length ? `<div class="agrid">${arts.map(a => `<article class="acard" data-artist="${esc(a.name)}" title="查看 ${esc(a.name)} 的作品">
+          <div class="acard-av"><span class="acard-ph">${esc((a.name || '?').slice(0, 1))}</span>${a.avatar ? `<img loading="lazy" src="${esc(imgSrc(a.avatar))}" alt="${esc(a.name)}" onerror="this.style.display='none'" />` : ''}</div>
+          <div class="acard-b"><div class="acard-name">${esc(a.name)}</div><div class="acard-cnt">${esc(a.count || '')}</div></div>
+        </article>`).join('')}</div>` : `<div class="empty">没有找到作者「${esc(q)}」</div>`}
+        ${pagerHtml({ page, maxPage: state.maxPage }, p => showSearch(q, p, [], '', '', _sfOpts()))}`;
+      bindSfBar();
+      bindPager(p => showSearch(q, p, [], '', '', _sfOpts()));
+      view.querySelectorAll('.acard').forEach(el => el.onclick = () => {
+        // 原站作者卡指向的是按作者名的普通搜索：点作者 = 用 TA 的名字搜影片
+        showSearch(el.dataset.artist, 1, [], '', '', { date: '', duration: '', stype: 'video' });
+      });
+    } catch (e) {
+      if (mySeq !== viewSeq) return;
+      view.innerHTML = sfBarHtml() + `
+        <div id="tagPanel" class="tagpanel hidden"></div>
+        <div class="empty">搜索失败：${esc(e.message)}</div>`;
+      bindSfBar();
+    }
+    return;
+  }
+
+  // ── 搜影片 ──
   const qs = new URLSearchParams({ q, page: String(page) });
   tags.forEach(t => qs.append('tags', t));
   if (state.genre) qs.set('genre', state.genre);
   if (state.sort) qs.set('sort', state.sort);
+  if (state.date) qs.set('date', state.date);
+  if (state.duration) qs.set('duration', state.duration);
   try {
     const d = await api(`/api/search?${qs.toString()}`);
     if (mySeq !== viewSeq) return;
     state.maxPage = d.maxPage;
     // 站点偶尔给的分页上限比当前页小（末页高亮项是 span），越界时回落到最后一页重查
     if (page > d.maxPage && d.maxPage >= 1) {
-      return showSearch(q, d.maxPage, tagList, state.genre);
+      return showSearch(q, d.maxPage, tagList, state.genre, state.sort, _sfOpts());
     }
     // 后端会把「关键词恰好是站内标签」的搜索自动升级成标签查询，这里跟着切换显示与状态
     const eff = d.tags && d.tags.length ? d.tags : tags;
@@ -870,37 +1299,32 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
     state.tags = keywordHit ? [] : eff.slice();
     const labels = d.labels && d.labels.length === eff.length ? d.labels : eff;
     const chips = eff.map((v, i) => `<span class="tag on" data-untag="${esc(v)}">${esc(labels[i])} ✕</span>`).join(' ');
-    const genreLabel = (genreList.find(g => g.value === state.genre) || {}).label || '';
-    const parts = [];
-    if (eff.length) parts.push((tags.length ? '标签：' : '标签（关键词命中）：') + chips);
-    else if (q) parts.push(`搜索：${esc(q)}`);
-    if (genreLabel) parts.push(`<span class="genre-pill">${esc(genreLabel)}</span>`);
-    // 从首页「查看更多」进来的排序（最新上市 / 最新上传 / 他们在看）也标出来，否则用户不知道在看什么列表
-    if (state.sort) parts.push(`<span class="genre-pill sort-pill" title="按${esc(sortLabel(state.sort))}排序（原站就是这个顺序）">${esc(sortLabel(state.sort))}</span>`);
-    if (!parts.length) parts.push('搜索');
-    const heading = parts.join(' ');
-    view.innerHTML = `<h1>${heading}</h1>
-      <div class="row tagbar">
-        <select id="genreSel" class="genre-sel" title="按影片类型筛选">${genreOptions()}</select>
-        ${eff.length ? '<span class="hint">点标签可移除 · 多个标签是「同时满足」</span>' : '<span class="hint">提示：输入站内标签名（如 巨乳、无码、NTR）会按标签精确筛选</span>'}
-        <button class="mini" id="tagPanelBtn">🏷 标签面板</button>
-      </div>
+    const meta = [];
+    if (eff.length) meta.push((tags.length ? '标签：' : '标签（关键词命中）：') + chips + '<span class="hint">点标签可移除 · 多个标签是「同时满足」</span>');
+    else if (q) meta.push(`<span class="hint">搜索：<b>${esc(q)}</b></span>`);
+    const dlAuthorBtn = (q && eff.length === 0) ? '<button class="mini dl-author-all" id="dlAuthorAllBtn" title="把这位作者的全部影片加入下载队列">⬇ 下载作者全部</button>' : '';
+    view.innerHTML = sfBarHtml() + `
       <div id="tagPanel" class="tagpanel hidden"></div>
+      ${meta.length ? `<div class="sf-meta">${meta.join(' ')}</div>` : ''}
+      ${dlAuthorBtn}
       ${gridHtml(d.items)}
-      ${pagerHtml({ page, maxPage: d.maxPage }, p => showSearch(q, p, state.tags, state.genre, state.sort))}`;
+      ${pagerHtml({ page, maxPage: d.maxPage }, p => showSearch(q, p, state.tags, state.genre, state.sort, _sfOpts()))}`;
     bindCards();
-    bindPager(p => showSearch(q, p, state.tags, state.genre, state.sort));
-    const genreSel = document.getElementById('genreSel');
-    if (genreSel) genreSel.onchange = () => showSearch(q, 1, state.tags, genreSel.value, state.sort);
+    bindPager(p => showSearch(q, p, state.tags, state.genre, state.sort, _sfOpts()));
+    bindSfBar();
     view.querySelectorAll('[data-untag]').forEach(el => el.onclick = () => {
       const rest = eff.filter(t => t !== el.dataset.untag);
       // 关键词命中标签的情况：移除即退出标签模式，回到普通搜索结果
-      showSearch(keywordHit ? '' : q, 1, keywordHit ? [] : rest);
+      showSearch(keywordHit ? '' : q, 1, keywordHit ? [] : rest, null, null, _sfOpts());
     });
-    document.getElementById('tagPanelBtn').onclick = () => toggleTagPanel();
+    const dlAuthorAllBtn = document.getElementById('dlAuthorAllBtn');
+    if (dlAuthorAllBtn) dlAuthorAllBtn.onclick = () => downloadAuthorAll(q, state.genre, state.sort, d.items, d.maxPage || 1, dlAuthorAllBtn);
   } catch (e) {
     if (mySeq !== viewSeq) return;
-    view.innerHTML = `<div class="empty">搜索失败：${esc(e.message)}</div>`;
+    view.innerHTML = sfBarHtml() + `
+      <div id="tagPanel" class="tagpanel hidden"></div>
+      <div class="empty">搜索失败：${esc(e.message)}</div>`;
+    bindSfBar();
   }
 }
 
@@ -924,7 +1348,7 @@ async function toggleTagPanel() {
     cur.push(t);
     // 从关键词结果里点标签 = 切换到标签模式，关键词要让位，否则两种条件叠加会把结果收窄成 0
     // 同时清掉首页带过来的 sort / genre：标签本身就是最精确的条件
-    showSearch('', 1, cur, '', '');
+    showSearch('', 1, cur, '', '', { date: '', duration: '', stype: 'video' });
   });
 }
 
@@ -1031,7 +1455,7 @@ async function showAccount(flash) {
         <label class="pick"><input type="radio" name="locMode" value="replace" /> 覆盖（用文件顶替本机）</label>
       </div>
       <div class="hint">合并：同一条记录按时间取新的，清单只往里面加片子；覆盖：本机这几张表整个换成文件里的，本机独有的会丢。两种都不会动下载库和设置。</div>
-      <div class="row"><input id="locPath" class="grow" placeholder="D:\\无限制\\Han1meViewer-PC\\data\\exports\\han1me-records-20261207-060000.json" /><button id="locImportFile">从文件导入</button></div>
+      <div class="row"><input id="locPath" class="grow" placeholder="D:\\无限制\\02 动漫播放器\\电脑版（当前用的）\\data\\exports\\han1me-records-20261207-060000.json" /><button id="locImportFile">从文件导入</button></div>
       <div class="hint">没有文件在手上就选一个 json 传上来：</div>
       <div class="row"><input id="locUpload" type="file" accept=".json,application/json" /><span id="locUploadName" class="hint"></span></div>
       <div class="hint">也可以直接粘贴 json 内容：</div>
@@ -1751,7 +2175,15 @@ async function showPlaylists(page = 1, keepView) {
     document.getElementById('goLogin').onclick = () => showAccount();
     return;
   }
-  const items = d.items || [];
+  let items = d.items || [];
+  // 本机刚建的清单补到最前，避免站点列表延迟导致「返回不显示」
+  try {
+    const mine = JSON.parse(localStorage.getItem('myPls_v1') || '[]');
+    const has = new Set(items.map(x => String(x.id)));
+    const add = mine.filter(x => !has.has(String(x.id)))
+      .map(x => ({ id: x.id, title: x.title, cover: x.cover || '', count: 1, stat: '1 部影片', local: true }));
+    if (add.length) items = [...add, ...items];
+  } catch (e) {}
   const tiles = plsView !== 'list';
   view.innerHTML = `<div class="pl-head">`
     + `<h1>播放清单 ${localTag()} <small style="font-size:12px;color:var(--muted)">共 ${items.length} 个清单</small></h1>`
@@ -1818,15 +2250,15 @@ try { if (localStorage.getItem('plView') === 'list') plView = 'list'; } catch (e
 function savePlView() { try { localStorage.setItem('plView', plView); } catch (e) {} }
 
 // 这一部在本机下过没有：done 里存的是小写清晰度（空串 = 不知道档位）
-function plLocalOf(code) {
-  const lib = dlLibFor(code);
+function plLocalOf(code, title) {
+  const lib = dlLibFor(code, title);
   const qs = [...lib.done].filter(Boolean).map(k => String(k).toUpperCase());
   return { has: lib.done.size > 0, qs, busy: lib.busy.size > 0 };
 }
 
 // 每部片子底下那两粒：🌐 原界面（永远在）、▶ 本地 N（本机有这个文件才出现）
 function plActsHtml(item) {
-  const loc = plLocalOf(item.code);
+  const loc = plLocalOf(item.code, item.title);
   const siteBtn = `<button class="mini pl-site" data-site="${esc(item.code)}"`
     + ` title="在应用里打开这部片子的界面（右侧带清单顺序），不跳浏览器">🌐 原界面</button>`;
   let localBtn = '';
@@ -1882,7 +2314,7 @@ async function openPlaylist(listId, keepView) {
   if (mySeq !== viewSeq) return;
   const items = d.items || [];
   const tiles = plView !== 'list';
-  const nLocal = items.filter(x => plLocalOf(x.code).has).length;
+  const nLocal = items.filter(x => plLocalOf(x.code, x.title).has).length;
   view.innerHTML = `<h1><span id="plTitle">${esc(d.title || '清单 ' + listId)}</span>`
     + ` <button class="dl-pen pl-title-pen" id="plRename" title="给这个清单改名">✎</button>`
     + ` <button class="mini pl-share-btn" id="plShareOne" title="把这一个清单（连同封面）导成一份 json 发给别人">📤 分享</button>`
@@ -1941,6 +2373,18 @@ async function openPlaylist(listId, keepView) {
   };
 }
 
+// 下载页画质角标统一中文，不露 1080P / 2160P / 4K 这类英文
+function dlQcn(q) {
+  const s = String(q || '').toLowerCase();
+  if (!s) return '';
+  if (/2160|4k/.test(s)) return '超清';
+  if (/1080/.test(s)) return '高清';
+  if (/720/.test(s)) return '标清';
+  if (/480/.test(s)) return '普清';
+  if (/360/.test(s)) return '流畅';
+  return String(q);
+}
+
 function dlStatusText(x) {
   if (x.status === 'queued') {
     return (x.resumed ? '接着上次下' : '排队中') + ` · 第 ${x.queue || 1} 位`;
@@ -1956,7 +2400,8 @@ function dlStatusText(x) {
     if (Array.isArray(x.frag)) return `下载中 · 片段 ${x.frag[0]}/${x.frag[1]}`;
     return '下载中…';
   }
-  return x.status || '';
+  const s = String(x.status || '');
+  return s === 'downloading' ? '下载中…' : s === 'error' ? '出错' : s;
 }
 
 function sizeText(n) {
@@ -2123,6 +2568,7 @@ function soloBindSideHeight(stage, side) {
 
 function playLocal(x, opts) {
   opts = opts || {};
+  const keepFs = stageFsWantedNow();
   if (!x.exists) { toast('文件不在磁盘上了'); return; }
   // 记住这一趟是从哪一页点进来的：右上角 ✕ / ← 返回 要回到原来那页（比如标签合集），
   // 不能一律退回「已下载」。上一条 / 下一条 会重复调这个函数，那时 dlPage 没变，记的值也对。
@@ -2164,7 +2610,7 @@ function playLocal(x, opts) {
       <div class="stage-bar">
         <select id="detailQuality" class="hidden">${srcs.map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`).join('')}</select>
         <button id="localTags" class="ghost">🏷 标签</button>
-        ${x.code ? `<button id="localSite" class="ghost">🌐 原界面</button>` : ''}
+        <button id="localSite" class="ghost">🌐 原界面</button>
         <button id="localFolder" class="ghost">📂 文件夹</button>
         <button id="localOpen" class="ghost">▶ 用系统播放器</button>
         <button id="localBack" class="ghost">${(state.soloFrom && state.soloFrom.dlPage === 'tagcoll') ? '← 返回合集' : '← 返回下载'}</button>
@@ -2210,6 +2656,7 @@ function playLocal(x, opts) {
       playLocal(next, { queue: q, index: ni, autoplay: true });
     },
   } : {});
+  if (keepFs && st) st.enterFs();
   // 从队列里跳过来的，进来就直接放，不用再点一下中间那个播放键
   if (opts.autoplay && st) { setTimeout(() => { if (st) st.play(0); }, 80); }
   // 下方清单：点哪条放哪条；↑ ↓ 调自定义顺序；排序变了重排（当前这条继续放，不受影响）
@@ -2335,7 +2782,34 @@ function playLocal(x, opts) {
   document.getElementById('localFolder').onclick = () => post('/api/open-folder', { path: x.path });
   document.getElementById('localOpen').onclick = () => post('/api/open-file', { path: x.path });
   const siteBtn = document.getElementById('localSite');
-  if (siteBtn) siteBtn.onclick = () => { if (x.code) openVideo(x.code); else toast('这条下载没有记录影片编号'); };
+  if (siteBtn) siteBtn.onclick = async () => {
+    if (x.code) { openVideo(x.code); return; }
+    // 链接下载没记 code：用日文原题反查站点编号（站点搜索也认日文原题）
+    const clean = String(x.title || x.name || '')
+      .replace(/\.(mp4|mkv|ts|avi|flv|webm)$/i, '')
+      .replace(/[_\s]*(2160p|1080p|720p|480p|360p|4k)$/i, '').trim();
+    if (!clean) { toast('这条下载没有标题，没法反查原界面'); return; }
+    siteBtn.disabled = true;
+    const oldTxt = siteBtn.textContent;
+    siteBtn.textContent = '查找中…';
+    try {
+      const r = await api('/api/search?q=' + encodeURIComponent(clean));
+      const items = r.items || [];
+      let hit = items[0] || null;
+      // 多集时按集数挑：日文「第NN話」↔中文标题里的数字
+      const ep = (clean.match(/第\s*(\d+)\s*話/) || [])[1];
+      if (ep && items.length > 1) {
+        const found = items.find(it => String(it.code) && String(it.title || '').includes(String(Number(ep))));
+        if (found) hit = found;
+      }
+      if (hit && hit.code) openVideo(String(hit.code));
+      else toast('站点上没找到这部片子的原界面');
+    } catch (e) {
+      toast('反查原界面失败：' + (e.message || e));
+    } finally {
+      if (document.body.contains(siteBtn)) { siteBtn.disabled = false; siteBtn.textContent = oldTxt; }
+    }
+  };
   // ← 返回的绑定放到下面 closeSolo 定义之后再挂（提前引用会踩 TDZ）
   // 左缘透明按钮：折叠 / 展开右侧信息栏
   const peek = document.getElementById('sidePeek');
@@ -2462,6 +2936,12 @@ function playLocal(x, opts) {
       putSlow(Number(f.scroll) || 0);
       return;
     }
+    // 上一条 / 下一条每换一部都会往历史栈压一条 playLocal|...，
+    // 直接 navBack 就退回上一部视频了。把这些「同一个播放器的上几集」全吃掉，
+    // 再退回进来之前的那一页（一般是下载页）。
+    try {
+      while (navStack.length && /^playLocal\|/.test(navStack[navStack.length - 1].key)) navStack.pop();
+    } catch (e) {}
     navBackOr(() => showDownloads());
     // 从「已下载」之类的页面点进来的，也回到原来滚到的位置
     putSlow(Number(f && f.scroll) || 0);
@@ -2551,12 +3031,12 @@ function fileRowHtml(x, flat = false) {
     <div class="dl-thumb dl-row-thumb">
       ${dlSelBox(x)}
       ${cover ? `<img loading="lazy" src="${esc(cover)}" alt="" onerror="this.style.display='none';this.parentElement.classList.add('noimg')" />` : `<div class="dl-nocover">${esc((shown || x.name || '?').slice(0, 1))}</div>`}
-      ${x.quality ? `<span class="dl-badge">${esc(x.quality)}</span>` : ''}
+      ${x.quality ? `<span class="dl-badge">${esc(dlQcn(x.quality))}</span>` : ''}
       ${x.exists && !busy ? `<button class="dl-coverbtn${picked ? ' on' : ''}" data-cover-path="${esc(x.path)}" title="${picked ? '这张是这个合集的封面，点一下恢复自动' : '设为这个合集的封面'}">${picked ? '★' : '🖼'}</button>` : ''}
       ${busy ? `<div class="dl-bar${pct ? '' : ' ind'}"><i style="width:${pct || 35}%"></i></div>` : ''}
     </div>
     <div class="dl-row-main">
-      <div class="dl-row-title"><span title="${esc(shown)}">${esc(shown)}${x.quality ? ` <i class="dl-qtag">${esc(x.quality)}</i>` : ''}</span>
+      <div class="dl-row-title"><span title="${esc(shown)}">${esc(shown)}${x.quality ? ` <i class="dl-qtag">${esc(dlQcn(x.quality))}</i>` : ''}</span>
         ${picked ? '<i class="dl-covertag inline">封面</i>' : ''}
         ${x.exists && !busy ? `<button class="dl-pen" data-ren="${esc(x.path)}" data-ren-cur="${esc(x.title || x.name)}" title="给这个视频改名（磁盘文件一起改）">✎</button>` : ''}
       </div>
@@ -2621,7 +3101,7 @@ function dlCardHtml(x) {
     <div class="dl-thumb">
       ${dlSelBox(x)}
       ${cover ? `<img loading="lazy" src="${esc(cover)}" alt="" onerror="this.style.display='none';this.parentElement.classList.add('noimg')" />` : `<div class="dl-nocover">${esc((shown || x.name || '?').slice(0, 1))}</div>`}
-      ${badge ? `<span class="dl-badge">${esc(badge)}</span>` : ''}
+      ${badge ? `<span class="dl-badge">${esc(dlQcn(badge))}</span>` : ''}
       ${x.genre ? `<span class="dl-tag">${esc(x.genre)}</span>` : ''}
       ${picked ? '<i class="dl-covertag">封面</i>' : ''}
       ${x.exists && !busy ? `<button class="dl-coverbtn${picked ? ' on' : ''}" data-cover-path="${esc(x.path)}" title="${picked ? '这张是这个合集的封面，点一下恢复自动' : '把这张设成这个合集的封面；没有封面时会先自动去抓'}">${picked ? '★' : '🖼'}</button>` : ''}
@@ -2630,7 +3110,7 @@ function dlCardHtml(x) {
     </div>
     <div class="dl-body">
       <div class="dl-titlerow">
-        <div class="dl-title" title="${esc(shown)}">${esc(shown)}${x.quality ? ` <i class="dl-qtag">${esc(x.quality)}</i>` : ''}</div>
+        <div class="dl-title" title="${esc(shown)}">${esc(shown)}${x.quality ? ` <i class="dl-qtag">${esc(dlQcn(x.quality))}</i>` : ''}</div>
         ${x.exists && !busy ? `<button class="dl-pen" data-ren="${esc(x.path)}" data-ren-cur="${esc(x.title || x.name)}" title="给这个视频改名（磁盘文件一起改）">✎</button>` : ''}
       </div>
       <div class="dl-meta">${esc(meta)}</div>
@@ -2649,12 +3129,17 @@ function dlCardHtml(x) {
 
 // 详情页那个「✓ 已下载」按钮点了干什么：跳到下载页，把这一条挑出来给你看。
 // 以前点它只会又发一次 /api/download，后端按 code 去重回 duplicate，界面上什么都不发生。
-function goDlForCode(code) {
+function goDlForCode(code, title) {
   const c = String(code == null ? '' : code);
-  if (!c) return;
+  const nt = _dlNormTitle(title);
+  if (!c && !nt) return;
   _dlLibAt = 0;                      // 绕开 15 秒缓存，按最新状态挑
   api('/api/downloads').then(d => {
-    const hit = (d.items || []).filter(x => String(x.code || '') === c);
+    let hit = (d.items || []).filter(x => c && String(x.code || '') === c);
+    // code 对不上（链接下载 code 为空）：按归一化日文标题兜底
+    if (!hit.length && nt) {
+      hit = (d.items || []).filter(x => _dlNormTitle(x.title || x.name || '') === nt);
+    }
     if (!hit.length) { toast('下载库里没找到这部'); return; }
     // 优先挑已完成的，其次正在下/暂停的，最后随便哪条
     const pick = hit.find(x => x.status === 'done' && x.exists !== false)
@@ -2695,6 +3180,7 @@ async function showDownloads(author, scope, keepPage) {
 async function showLinkDl() {
   pushView('linkdl');
   state.dlScope = 'link';
+  state.lkAutoFocused = false;
   state.dlAuthor = '';
   state.dlQ = '';
   state.dlGenre = '';
@@ -2860,7 +3346,8 @@ function cardCtxKey(ev) {
   if (ev.key === 'Escape') { ev.stopPropagation(); closeCardCtx(); }
 }
 
-let cardCtxSubEl = null;          // 「加入清单」飞出来的那个子面板
+let cardCtxSubEl = null;          // 「加入清单 / 下载选画质」飞出来的那个子面板
+let cardCtxSubKind = 'lists';
 let cardCtxSubTimer = 0;
 
 function closeCardCtxSub() {
@@ -2877,7 +3364,15 @@ function subDelayClose() {
 }
 
 function cardCtxListButtons() {
-  const lists = ((cardCtxInfo && cardCtxInfo.lists) || []).filter(p => p.id);
+  // 清单还没从 /api/actions 拿回来时别谎报「没有清单」，先给加载提示
+  if (!cardCtxInfo || !Array.isArray(cardCtxInfo.lists)) {
+    if (cardCtxInfo && cardCtxInfo.listsErr) {
+      return '<button class="dl-ctx-i" data-retry-lists="1" role="menuitem">清单没读到：'
+        + esc(String(cardCtxInfo.listsErr).slice(0, 60)) + '（点一下重试）</button>';
+    }
+    return '<div class="ctx-tip">正在读取清单…</div>';
+  }
+  const lists = cardCtxInfo.lists.filter(p => p && p.id);
   if (!lists.length) return '<div class="ctx-tip">还没有自建清单，先去「清单」页建一个</div>';
   return lists.map(p => `<button class="dl-ctx-i${p.checked ? ' on' : ''}" data-list="${esc(p.id)}"`
     + ` data-checked="${p.checked ? '1' : '0'}" role="menuitem">`
@@ -2923,8 +3418,53 @@ function fillCardCtxSub() {
   const sub = cardCtxSubEl;
   const info = cardCtxInfo;
   if (!sub || !info) return;
+  if (cardCtxSubKind === 'download') {
+    const real = (info.sources || []).map(s => s.quality).filter(Boolean);
+    // 接口还没回来时先给常用档位，后端选源缺档会自动取最接近的一档，不必干等
+    const qs = real.length ? real : ['2160P', '1080P', '720P', '480P'];
+    const lib = dlLibFor(info.code, info.title);
+    const rows = [`<button class="dl-ctx-i" data-dlq="" role="menuitem">⬇ 最高画质（推荐）</button>`];
+    if (qs.length) rows.push('<div class="ctx-sep"></div>');
+    for (const q of qs) {
+      const done = lib.done.has(String(q).toLowerCase());
+      rows.push(`<button class="dl-ctx-i${done ? ' on' : ''}" data-dlq="${esc(q)}" role="menuitem">${done ? '✓ ' : '⬇ '}${esc(q)}${done ? '（已下载）' : ''}</button>`);
+    }
+    sub.innerHTML = `<div class="ctx-head">下载画质</div>` + rows.join('');
+    sub.querySelectorAll('[data-dlq]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        const q = b.dataset.dlq;
+        closeCardCtx();
+        toast('正在加入下载队列…', 1800);
+        api('/api/download/batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codes: [info.code], items: [{ code: info.code, title: info.title }], quality: q }),
+        }).then(d => {
+          const dup = (d.duplicates || []).length;
+          const bad = d.failed || [];
+          if (dup) toast('这一档已经在下载库里了', 3600);
+          else if (bad.length) toast('加入失败：' + (bad[0].reason || '未知原因'), 5200);
+          else toast('已加入下载任务（' + (q || '最高画质') + '）', 3200);
+          _dlLibAt = 0;
+          // 立刻把这张卡片的左下角角标刷成「下载中」，别等手动刷新页面
+          refreshDlLib().then(() => { applyDlMarks(); if (!dup && !bad.length) startDlMarkPoll(); });
+        }).catch(err => toast('加入失败：' + err.message, 5200));
+      };
+    });
+    placeCardCtxSub();
+    return;
+  }
   sub.innerHTML = `<div class="ctx-head">加入哪个清单</div>` + cardCtxListButtons();
   wireCardCtxListBtns(sub, info);
+  const retry = sub.querySelector('[data-retry-lists]');
+  if (retry) retry.onclick = e => {
+    e.stopPropagation();
+    if (!cardCtxInfo) return;
+    cardCtxInfo.listsErr = '';
+    cardCtxInfo.lists = undefined;
+    fillCardCtxSub();
+    paintCardCtx();
+  };
   placeCardCtxSub();
 }
 
@@ -2932,7 +3472,7 @@ function placeCardCtxSub() {
   const box = cardCtxEl;
   const sub = cardCtxSubEl;
   if (!box || !sub) return;
-  const row = box.querySelector('[data-act="lists"]');
+  const row = box.querySelector('[data-act="' + (cardCtxSubKind === 'download' ? 'download' : 'lists') + '"]');
   if (!row) return;
   const r = row.getBoundingClientRect();
   const mr = box.getBoundingClientRect();
@@ -2948,7 +3488,8 @@ function placeCardCtxSub() {
   sub.style.top = Math.round(top) + 'px';
 }
 
-function openCardCtxSub() {
+function openCardCtxSub(kind = 'lists') {
+  cardCtxSubKind = kind;
   const box = cardCtxEl;
   if (!box) return;
   if (cardCtxSubTimer) { clearTimeout(cardCtxSubTimer); cardCtxSubTimer = 0; }
@@ -2965,6 +3506,15 @@ function openCardCtxSub() {
     el.addEventListener('mouseleave', subDelayClose);
   }
   fillCardCtxSub();
+  if (kind === 'download' && cardCtxInfo && !cardCtxInfo.sources) {
+    const code = cardCtxInfo.code;
+    api('/api/video/' + code).then(v => {
+      if (cardCtxInfo && cardCtxInfo.code === code) {
+        cardCtxInfo.sources = (v && v.sources) || [];
+        if (cardCtxSubEl && cardCtxSubKind === 'download') fillCardCtxSub();
+      }
+    }).catch(() => {});
+  }
 }
 
 function cardCtxRow(act, label, opts = {}) {
@@ -2976,7 +3526,7 @@ function cardCtxRow(act, label, opts = {}) {
 // 主菜单。状态位先用「未勾选」渲染，paintCardCtx() 拿到接口结果后原地改文字，
 // 不让「等两秒才知道自己收没收藏」这种事挡住右键。
 function cardCtxHtml(st) {
-  const lib = dlLibFor(st.code);
+  const lib = dlLibFor(st.code, st.title);
   const hasLocal = lib.done.size > 0;
   const rows = [
     cardCtxRow('play', '▶ 播放', { tip: '打开详情页（同左键点一下）' }),
@@ -2988,7 +3538,7 @@ function cardCtxHtml(st) {
     cardCtxRow('dislike', '👎 踩', { tip: '给这一部投反对票' }),
     cardCtxRow('lists', '📚 加入清单 ›', { tip: '鼠标放上去就展开清单；点一下也可以' }),
     '<div class="ctx-sep"></div>',
-    cardCtxRow('download', '⬇ 下载（最高画质）', { tip: '按这部片子的最高一档排队下载；已在库里会跳过' }),
+    cardCtxRow('download', '⬇ 下载（选画质） ›', { tip: '鼠标放上去选画质；最高一档排最前' }),
   ];
   if (hasLocal) {
     rows.push(cardCtxRow('local', `▶ 本地播放 ${esc([...lib.done].filter(Boolean).map(k => String(k).toUpperCase())[0] || '')}`
@@ -3023,6 +3573,14 @@ function showCardCtx(code, title, ev) {
   window.addEventListener('resize', closeCardCtx);
   // 状态（稍后观看 / 赞踩 / 收藏 / 本机有没有文件）异步补齐
   paintCardCtx();
+  // 画质子菜单的档位提前预取，鼠标一放上去就有
+  const ctxCode = cardCtxInfo.code;
+  api('/api/video/' + ctxCode).then(v => {
+    if (cardCtxInfo && cardCtxInfo.code === ctxCode) {
+      cardCtxInfo.sources = (v && v.sources) || [];
+      if (cardCtxSubEl && cardCtxSubKind === 'download') fillCardCtxSub();
+    }
+  }).catch(() => {});
 }
 
 function placeCardCtx(x, y) {
@@ -3046,7 +3604,9 @@ function wireCardCtx() {
   });
   // 「加入清单」不点也能用：鼠标上去就展开，挪进子面板就留着
   const lrow = box.querySelector('[data-act="lists"]');
-  if (lrow) lrow.addEventListener('mouseenter', openCardCtxSub);
+  if (lrow) lrow.addEventListener('mouseenter', () => openCardCtxSub('lists'));
+  const drow = box.querySelector('[data-act="download"]');
+  if (drow) drow.addEventListener('mouseenter', () => openCardCtxSub('download'));
   box.addEventListener('mouseleave', subDelayClose);
 }
 
@@ -3072,12 +3632,26 @@ async function paintCardCtx() {
     set('like', a.liked ? '👍 已赞' : '👍 赞', a.liked);
     set('dislike', a.disliked ? '👎 已踩' : '👎 踩', a.disliked);
     cardCtxInfo.lists = lists;
+    cardCtxInfo.listsErr = '';
     if (cardCtxSubEl) fillCardCtxSub();
-  } catch (_) { /* 站点没登录 / 网络不给就保持默认文案 */ }
+  } catch (err) {
+    // 站点没登录 / 网络不给：别把「没读到」说成「没有清单」，留个重试入口
+    if (cardCtxEl === box && cardCtxInfo === info) {
+      cardCtxInfo.listsErr = (err && err.message) ? String(err.message).slice(0, 80) : '读取失败';
+      if (cardCtxSubEl) fillCardCtxSub();
+    }
+  }
+  try {
+    const v = await api('/api/video/' + code);
+    if (cardCtxEl === box && cardCtxInfo) {
+      cardCtxInfo.sources = v.sources || [];
+      if (cardCtxSubEl && cardCtxSubKind === 'download') fillCardCtxSub();
+    }
+  } catch (_) {}
   try {
     await refreshDlLib();
     if (cardCtxEl !== box) return;
-    const lib = dlLibFor(code);
+    const lib = dlLibFor(code, cardCtxInfo && cardCtxInfo.title);
     const hasLocal = lib.done.size > 0;
     const nowLocal = box.querySelector('[data-act="local"]');
     if (hasLocal && !nowLocal) {
@@ -3099,28 +3673,12 @@ async function cardCtxAct(act, btn) {
   const info = cardCtxInfo;
   if (!info) return;
   const code = info.code;
-  if (act === 'lists') { openCardCtxSub(); return; }
+  if (act === 'lists') { openCardCtxSub('lists'); return; }
+  if (act === 'download') { openCardCtxSub('download'); return; }
   if (act === 'play') { closeCardCtx(); openVideo(code); return; }
   if (act === 'site') { closeCardCtx(); openVideo(code); return; }
   if (act === 'copy') { closeCardCtx(); copyText(siteWatchUrl(code), '链接已复制'); return; }
-  if (act === 'local') { closeCardCtx(); goDlForCode(code); return; }
-  if (act === 'download') {
-    closeCardCtx();
-    toast('正在加入下载队列…', 1800);
-    try {
-      const d = await api('/api/download/batch', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ codes: [code], items: [{ code, title: info.title }], quality: '' }),
-      });
-      const dup = (d.duplicates || []).length;
-      const bad = d.failed || [];
-      if (dup) toast('这一档已经在下载库里了', 3600);
-      else if (bad.length) toast('加入失败：' + (bad[0].reason || '未知原因'), 5200);
-      else toast('已加入下载任务（最高画质）', 3200);
-      _dlLibAt = 0;
-    } catch (e) { toast('加入失败：' + e.message, 5200); }
-    return;
-  }
+  if (act === 'local') { closeCardCtx(); goDlForCode(code, info.title); return; }
   // 下面几个都是开关，动作完了就地改文字，不重开菜单
   const flip = (b, on, onTxt, offTxt) => {
     if (!b) return;
@@ -3172,7 +3730,22 @@ async function cardCtxAct(act, btn) {
 document.addEventListener('contextmenu', ev => {
   const t = ev.target;
   if (!t || !t.closest) return;
-  if (t.closest('.dl-tile, .dl-card, .dlq-row, .dl-row, .dl-ctx, .stage, .pc')) return;
+  if (t.closest('input, textarea, [contenteditable="true"]')) return;
+  if (t.closest('.dl-card, .dlq-row, .dl-row, .dl-ctx, .stage, .pc')) return;
+  const tile = t.closest('.dl-tile[data-tile]');
+  if (tile) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    showTileCtx(tile.dataset.tile, ev);
+    return;
+  }
+  const pl = t.closest('.pl-card[data-list], .pls-row[data-list]');
+  if (pl) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    showListCtx(pl, ev);
+    return;
+  }
   const hit = t.closest('.card[data-code], .pl-row[data-code], .pl-item[data-code]');
   if (!hit) return;
   const code = hit.dataset.code;
@@ -3182,6 +3755,98 @@ document.addEventListener('contextmenu', ev => {
   const titleEl = hit.querySelector('.card-title, .pl-row-title');
   showCardCtx(code, titleEl ? titleEl.textContent.trim() : (hit.dataset.title || ''), ev);
 }, true);
+
+// 播放清单方块/行右键：同样用深色菜单，不弹浏览器的存图菜单
+function showListCtx(pl, ev) {
+  closeDlCtx();
+  const name = (pl.querySelector('[data-pl-title]') || {}).textContent || pl.dataset.list;
+  const rows = [
+    ['open', '▶ 打开清单'],
+    ['rename', '✎ 改名'],
+    ['share', '📤 分享导出'],
+    ['copy', '🔗 复制清单名'],
+  ];
+  const box = document.createElement('div');
+  box.className = 'dl-ctx card-ctx';
+  box.setAttribute('role', 'menu');
+  box.innerHTML = `<div class="ctx-head">${esc(name)}</div>` + rows.map(([act, text]) =>
+    `<button class="dl-ctx-i" data-act="${act}" role="menuitem">${esc(text)}</button>`
+  ).join('');
+  document.body.appendChild(box);
+  dlCtxEl = box;
+  const r = box.getBoundingClientRect();
+  let x = ev.clientX, y = ev.clientY;
+  if (x + r.width > window.innerWidth - 6) x = Math.max(6, x - r.width);
+  if (y + r.height > window.innerHeight - 6) y = Math.max(6, y - r.height);
+  box.style.left = Math.round(x) + 'px';
+  box.style.top = Math.round(y) + 'px';
+  box.querySelectorAll('[data-act]').forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      closeDlCtx();
+      if (act === 'copy') {
+        (navigator.clipboard ? navigator.clipboard.writeText(name) : Promise.resolve()).then(() => toast('已复制：' + name)).catch(() => {});
+        return;
+      }
+      const b = pl.querySelector(act === 'rename' ? '[data-ren-list]' : act === 'share' ? '[data-share-list]' : '[data-pl-title]');
+      if (b) b.click();
+    };
+  });
+  document.addEventListener('mousedown', dlCtxOutside, true);
+  document.addEventListener('keydown', dlCtxKey, true);
+  document.addEventListener('scroll', closeDlCtx, true);
+  window.addEventListener('blur', closeDlCtx);
+  window.addEventListener('resize', closeDlCtx);
+}
+
+// 合集方块右键：跟影片右键同款深色菜单，不再弹浏览器的「将图像另存为」
+function showTileCtx(key, ev) {
+  closeDlCtx();
+  const tile = [...view.querySelectorAll('.dl-tile[data-tile]')].find(x => x.dataset.tile === key);
+  const label = gFolderShort(key) || gFolder(key) || '未归类';
+  const rows = [
+    ['play', '▶ 播放全部', '从这个合集第一条开始连着播'],
+    ['folder', '📂 打开文件夹', '在资源管理器里打开这个合集的目录'],
+    ['rename', '✎ 改名', '给这个合集改名（文件夹一起改）'],
+  ];
+  if ((state.covers || {})[key]) rows.push(['cover', '↺ 恢复自动封面', '用组里第一个有封面的']);
+  rows.push(['copy', '🔗 复制合集名', '']);
+  const box = document.createElement('div');
+  box.className = 'dl-ctx card-ctx';
+  box.setAttribute('role', 'menu');
+  box.innerHTML = `<div class="ctx-head">${esc(label)}</div>` + rows.map(([act, text, tip]) =>
+    `<button class="dl-ctx-i" data-act="${act}" role="menuitem"${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</button>`
+  ).join('');
+  document.body.appendChild(box);
+  dlCtxEl = box;
+  const r = box.getBoundingClientRect();
+  let x = ev.clientX, y = ev.clientY;
+  if (x + r.width > window.innerWidth - 6) x = Math.max(6, x - r.width);
+  if (y + r.height > window.innerHeight - 6) y = Math.max(6, y - r.height);
+  box.style.left = Math.round(x) + 'px';
+  box.style.top = Math.round(y) + 'px';
+  box.querySelectorAll('[data-act]').forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      closeDlCtx();
+      if (act === 'copy') {
+        (navigator.clipboard ? navigator.clipboard.writeText(label) : Promise.resolve()).then(() => toast('已复制：' + label)).catch(() => {});
+        return;
+      }
+      const sel = act === 'play' ? '[data-play-tile]' : act === 'folder' ? '[data-folder-of]'
+        : act === 'rename' ? '[data-ren-group]' : '[data-cover-reset]';
+      const b = tile && tile.querySelector(sel);
+      if (b) b.click();
+    };
+  });
+  document.addEventListener('mousedown', dlCtxOutside, true);
+  document.addEventListener('keydown', dlCtxKey, true);
+  document.addEventListener('scroll', closeDlCtx, true);
+  window.addEventListener('blur', closeDlCtx);
+  window.addEventListener('resize', closeDlCtx);
+}
 
 function showDlCtx(rec, ev) {
   closeDlCtx();
@@ -3320,7 +3985,7 @@ async function dlCtxAct(act, rec, btn) {
     }
     btn.textContent = '删除中…';
     try {
-      await post('/api/downloads/delete', { path: rec.path });
+      releasePlayerFile(); await post('/api/downloads/delete', { path: rec.path });
       closeDlCtx();
       toast('已删除');
       renderDownloads();
@@ -3350,7 +4015,7 @@ function fileTileHtml(x, flat = false) {
       ${picked ? '<i class="dl-covertag">封面</i>' : ''}
       ${x.exists && !busy ? `<button class="dl-coverbtn${picked ? ' on' : ''}" data-cover-path="${esc(x.path)}" title="${picked ? '这张是这个合集的封面，点一下恢复自动' : '设为这个合集的封面'}">${picked ? '★' : '🖼'}</button>` : ''}
     </div>
-    <div class="dl-tile-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}${x.quality ? ` <i class="dl-qtag">${esc(x.quality)}</i>` : ''}
+    <div class="dl-tile-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}${x.quality ? ` <i class="dl-qtag">${esc(dlQcn(x.quality))}</i>` : ''}
       ${x.exists && !busy ? `<button class="dl-pen" data-ren="${esc(x.path)}" data-ren-cur="${esc(x.title || x.name)}" title="给这个视频改名（磁盘文件一起改）">✎</button>` : ''}
     </div>
     <div class="dl-tile-sub">${esc(sub)}</div>
@@ -3386,7 +4051,7 @@ function dlqRowHtml(x) {
   return `<article class="dlq-row${live ? ' live' : paused ? ' paused' : ' que'}" data-path="${esc(x.path)}">
     <div class="dlq-thumb">${thumb}</div>
     <div class="dlq-main">
-      <div class="dlq-title">${esc(x.title || x.name || '')}${x.quality ? `<i class="dl-qtag">${esc(x.quality)}</i>` : ''}</div>
+      <div class="dlq-title">${esc(x.title || x.name || '')}${x.quality ? `<i class="dl-qtag">${esc(dlQcn(x.quality))}</i>` : ''}</div>
       <div class="dlq-meta">${esc(bits.join(' · '))}${sizeLine}</div>
       ${bar}
     </div>
@@ -3433,6 +4098,15 @@ function dlqTileHtml(x) {
 }
 
 // 下载页面顶部的队列区：只换这一块的内容，不动整页（1.2 秒一刷，重绘会让进度条和 hover 闪）
+// 队列排序：正在下的排最前，其次暂停，最后排队（序号小的先下）。
+// 首次重画和 1.2 秒一次的就地刷新都要用它；以前刷新那处直接吃 API 原始顺序
+// （排队倒序、下载中沉底），把刚排好的顺序冲掉，看着就是「下载中的沉到下面、第 55 位在最上面」。
+function dlqSortItems(list) {
+  const rank = x => (typeof x.status === 'string' && x.status.startsWith('downloading') ? 0
+    : x.status === 'paused' ? 1 : 2);
+  return [...list].sort((a, b) => rank(a) - rank(b) || (a.queue || 0) - (b.queue || 0));
+}
+
 async function refreshDlQueue(d) {
   // 队列只列本页 scope 的任务：链接下载页别显示站内下载，反之亦然
   const inScope = x => (state.dlScope === 'link'
@@ -3452,7 +4126,7 @@ async function refreshDlQueue(d) {
   }
   const box = document.getElementById('dlqInline');
   if (!box) return;
-  const items = busy;
+  const items = dlqSortItems(busy);
   const sec = document.getElementById('dlqSec');
   if (!items.length) { if (sec) sec.remove(); box.remove(); return; }
   // 收起状态下也要把抬头上的数字刷新一遍
@@ -3794,11 +4468,13 @@ document.addEventListener('click', (ev) => {
   if (pops.length && !pops.some(p => p.contains(ev.target)) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn, [data-act="tags"]')) closeDlTagPop();
 }, true);
 
-async function renderTagCollPage(allItems) {
+async function renderTagCollPage(allItems, force) {
   const myView = viewSeq;
-  let d;
-  try { d = await api('/api/tag-colls'); }
-  catch (e) { view.innerHTML = `<h1>🗂 按标签组合集</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return; }
+  let d = (!force && _tcCache.data && Date.now() - _tcCache.at < 10000) ? _tcCache.data : null;
+  if (!d) {
+    try { d = await api('/api/tag-colls'); _tcCache = { at: Date.now(), data: d }; }
+    catch (e) { view.innerHTML = `<h1>🗂 按标签组合集</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return; }
+  }
   if (myView !== viewSeq) return;
   const lib = await _loadTagLib();
   if (myView !== viewSeq) return;
@@ -3820,6 +4496,8 @@ async function renderTagCollPage(allItems) {
     .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
     .map(([value, n]) => ({ value, label: value, n }));
   const colls = d.colls || [];
+  if (!state.tcGenre) state.tcGenre = '';
+  if (state.tcCollQ === undefined) state.tcCollQ = '';
   // 标签匹配别名：官方标签的 value/label 可能不同（如 無碼/无码），视频 tags 里存的是其中一种
   const alias = new Map();
   const putAlias = (k, ...vals) => {
@@ -3969,20 +4647,69 @@ async function renderTagCollPage(allItems) {
   };
   const openColl = state.tcCollOpen ? colls.find(c => c.id === state.tcCollOpen) : null;
   if (state.tcCollOpen && !openColl) state.tcCollOpen = '';
+  // 视频大类型（2D / 3D / 里番 / 2.5D …）：一个合集里只要含有这个类型的视频，就归到这个大类型下面
+  const tcGenreOfColl = (c) => {
+    const gs = new Set();
+    ((c && c.items) || []).forEach(it => gs.add(String((it && it.genre) || '').trim() || '未分类'));
+    if (!gs.size) gs.add('未分类');
+    return [...gs];
+  };
+  // 合集名字搜索：None → 输入框边打边筛。类型胶囊的数目也跟着当前搜索命中数变，但类型本身不隐藏
+  const tcNorm = (s) => String(s || '').normalize('NFKC').toLowerCase();
+  const tcTerms = (s) => [...new Set(tcNorm(s).split(/\s+/).filter(Boolean))];
+  const tcCollHit = (c, terms) => { const n = tcNorm((c && c.name) || ''); return terms.every(t => n.includes(t)); };
+  const tcAllGenreCounts = new Map();
+  colls.forEach(c => tcGenreOfColl(c).forEach(g => tcAllGenreCounts.set(g, (tcAllGenreCounts.get(g) || 0) + 1)));
+  const tcQTerms = tcTerms(state.tcCollQ || '');
+  const tcGenreCounts = new Map();
+  colls.filter(c => tcCollHit(c, tcQTerms)).forEach(c => tcGenreOfColl(c).forEach(g => tcGenreCounts.set(g, (tcGenreCounts.get(g) || 0) + 1)));
+  const _tcGenreOrder = (typeof genreList !== 'undefined' ? genreList : []).map(g => g.label).filter(g => tcAllGenreCounts.has(g));
+  const tcGenreChips = [];
+  _tcGenreOrder.forEach(g => tcGenreChips.push([g, tcGenreCounts.get(g) || 0]));
+  [...tcAllGenreCounts.entries()].filter(([g]) => g !== '未分类' && !_tcGenreOrder.includes(g))
+    .sort((a, b) => b[1] - a[1]).forEach(([g, n]) => tcGenreChips.push([g, tcGenreCounts.get(g) || 0]));
+  if (tcAllGenreCounts.has('未分类')) tcGenreChips.push(['未分类', tcGenreCounts.get('未分类') || 0]);
+  if (state.tcGenre && !tcAllGenreCounts.has(state.tcGenre)) state.tcGenre = '';
+  // collsShown 只管类型；名字搜索在下方 bind 后用 applyCollFilter() 就地显隐，打字不会重拉接口/丢焦点
+  const collsShown = state.tcGenre ? colls.filter(c => tcGenreOfColl(c).includes(state.tcGenre)) : colls;
+  const tcMatchedCount = tcQTerms.length ? colls.filter(c => tcCollHit(c, tcQTerms)).length : colls.length;
+  const tcAllShut = collsShown.length > 0 && collsShown.every(c => state.tcCollShut.has(c.id));
   const collHtml = !colls.length
     ? '<div class="empty">还没有标签合集。在上面勾几个视频，点「＋ 用勾选建合集」就能建。</div>'
     : openColl
       ? collDetail(openColl)
-      : (state.tcCollView === 'list'
-        ? `<div class="tc-groups">${colls.map(collGroup).join('')}</div>`
-        : `<div class="dl-tiles tc-tiles">${colls.map(collTile).join('')}</div>`);
+      : !collsShown.length
+        ? `<div class="empty">「${esc(state.tcGenre || '未分类')}」这个类型下还没有合集。</div>`
+        : (state.tcCollView === 'list'
+          ? `<div class="tc-groups">${collsShown.map(collGroup).join('')}</div>`
+          : `<div class="dl-tiles tc-tiles">${collsShown.map(collTile).join('')}</div>`);
+  const collCollapseBtn = (!openColl && state.tcCollView === 'list' && collsShown.length)
+    ? `<button class="mini" id="tcCollapseAll" data-shut="${tcAllShut ? 1 : 0}" title="${tcAllShut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头'}">${tcAllShut ? '▸ 列表全部展开' : '▾ 列表全部收起'}</button>`
+    : '';
   const collViewSw = openColl ? ''
-    : `<div class="dl-viewsw dl-viewsw-main tc-collsw">
-        <button data-coll-view="tiles" class="${state.tcCollView === 'tiles' ? 'on' : ''}" title="一个合集一块方块，封面是里面第一个视频">▦ 方块</button>
-        <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
+    : `<div class="dl-actions tc-coll-actions">
+        <div class="dl-viewsw dl-viewsw-main tc-collsw">
+          <button data-coll-view="tiles" class="${state.tcCollView === 'tiles' ? 'on' : ''}" title="一个合集一块方块，封面是里面第一个视频">▦ 方块</button>
+          <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
+        </div>
+        ${collCollapseBtn}
       </div>`;
-  view.innerHTML = `<div class="dl-top"><h1>🗂 按标签组合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归堆，也能手工挑视频建；不占下载页其它位置</small></h1>
-      <span class="tc-sp"></span>${collViewSw}</div>
+  const tcTypeBar = (!openColl && colls.length)
+    ? `<div class="dl-types tc-types"><button class="dl-type${!state.tcGenre ? ' on' : ''}" data-tcgenre="">全部<small>${tcMatchedCount}</small></button>${tcGenreChips.map(([g, n]) =>
+        `<button class="dl-type${state.tcGenre === g ? ' on' : ''}${!n ? ' tc-coll-zero' : ''}" data-tcgenre="${esc(g)}">${esc(g)}<small>${n}</small></button>`).join('')}</div>`
+    : '';
+  // 合集名字搜索栏：占在类型胶囊和「方块 / 列表」之间的空位里，靠右贴近视图按钮
+  const tcSearch = (!openColl && colls.length)
+    ? `<div class="tc-coll-search" role="search">
+        <span class="tc-coll-qico" aria-hidden="true">🔎</span>
+        <input id="tcCollQ" type="search" placeholder="搜合集名字…" value="${esc(state.tcCollQ || '')}" autocomplete="off" spellcheck="false" maxlength="60" aria-label="搜索合集名字" title="按合集名字筛选；多个词用空格隔开（全部命中）" />
+        <button type="button" class="tc-coll-qclear" id="tcCollQClear" title="清空搜索" aria-label="清空搜索"${state.tcCollQ ? '' : ' hidden'}>✕</button>
+      </div>`
+    : '';
+  // 类型筛选 + 名字搜索 + 视图切换整行放在标签筛选面板下方：先选标签，下面再按视频类型归堆、切视图
+  const tcTopRow = openColl ? ''
+    : `<div class="tc-toprow">${tcTypeBar}${tcSearch || '<span class="tc-sp"></span>'}${collViewSw}</div>`;
+  view.innerHTML = `<div class="dl-top"><h1>🗂 按标签组合集 <small style="font-size:12px;color:var(--muted)">按下载视频的标签自动归堆，也能手工挑视频建；不占下载页其它位置</small></h1></div>
     <div class="dl-pages tc-pages">
       <button class="dl-page" data-dlpage="done">✓ 已完成<small>${allItems.filter(x => x.status === 'done').length}</small></button>
       <button class="dl-page" data-dlpage="busy">⏬ 下载中<small>${allItems.filter(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused')).length}</small></button>
@@ -4005,7 +4732,8 @@ async function renderTagCollPage(allItems) {
         </div>
       </div>
     </div>
-    <div class="tc-list"><div id="tcCollEdit" class="tc-colledit"></div>${collHtml}</div>
+    ${tcTopRow}
+    <div class="tc-list"><div id="tcCollEdit" class="tc-colledit"></div>${collHtml}${(!openColl && colls.length && collsShown.length) ? `<div class="empty tc-coll-nores tc-coll-hide" id="tcCollNoRes" hidden>没找到名字含「<b id="tcCollNoResQ"></b>」的合集。<button class="mini" id="tcCollNoResClear">清空搜索</button></div>` : ''}</div>
     </div>`;
 
   // ===== 标签交集筛选 =====
@@ -4406,16 +5134,104 @@ async function renderTagCollPage(allItems) {
       splitter.onpointermove = move; splitter.onpointerup = up; splitter.onpointercancel = up;
     };
   }
-  const refresh = () => renderTagCollPage(allItems);
+  const refresh = () => renderTagCollPage(allItems, true);
   view.querySelectorAll('.tc-pages .dl-page').forEach(b => b.onclick = () => {
     const p = b.dataset.dlpage || 'done';
-    if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(); }
+    if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(_dlApiCache.data || undefined); }
   });
   // ── 合集交互：视图切换 / 点开 / 折叠 / 内视图 / 播放 / 改名 / 删 / 卡片操作 ──
   const saveCollShut = () => { try { localStorage.setItem('tcCollShut', JSON.stringify([...state.tcCollShut])); } catch (e) {} };
   const saveCollInner = () => { try { localStorage.setItem('tcCollInner', JSON.stringify(state.tcCollInner)); } catch (e) {} };
   const refreshKeep = async () => { const y = view.scrollTop; await refresh(); view.scrollTop = y; };
   const collOf = (id) => colls.find(c => c.id === id);
+  // 合集名搜索：只隐藏不匹配的卡片，不重拉接口，边打边筛不掉输入焦点
+  const applyCollFilter = () => {
+    const terms = tcTerms(state.tcCollQ || '');
+    const vis = [];
+    view.querySelectorAll('.tc-list .tc-group-card[data-coll-id], .tc-list .tc-tile[data-coll-open]').forEach(el => {
+      const id = el.dataset.collId || el.dataset.collOpen || '';
+      const c = collOf(id);
+      const hit = !terms.length || tcCollHit(c, terms);
+      el.classList.toggle('tc-coll-hide', !hit);
+      if (hit) vis.push(id);
+    });
+    const noRes = document.getElementById('tcCollNoRes');
+    if (noRes) {
+      const showEmpty = !!terms.length && !vis.length;
+      noRes.hidden = !showEmpty;
+      noRes.classList.toggle('tc-coll-hide', !showEmpty);
+      const qEl = document.getElementById('tcCollNoResQ');
+      if (qEl) qEl.textContent = String(state.tcCollQ || '').trim();
+    }
+    // 类型胶囊上的数目跟着当前搜索命中数变；当前搜索为空的类型胶囊变淡
+    const matched = terms.length ? colls.filter(c => tcCollHit(c, terms)) : colls;
+    const qc = new Map();
+    matched.forEach(c => tcGenreOfColl(c).forEach(g => qc.set(g, (qc.get(g) || 0) + 1)));
+    view.querySelectorAll('.tc-toprow [data-tcgenre]').forEach(b => {
+      const g = b.dataset.tcgenre || '';
+      const sm = b.querySelector('small');
+      if (sm) sm.textContent = g ? String(qc.get(g) || 0) : String(matched.length);
+      b.classList.toggle('tc-coll-zero', !!g && !(qc.get(g) || 0));
+    });
+    // 全部收起/展开只作用在当前看得见的合集上；没结果时先藏起来
+    const cbtn = document.getElementById('tcCollapseAll');
+    if (cbtn) {
+      const allShut = vis.length > 0 && vis.every(id => state.tcCollShut.has(id));
+      cbtn.hidden = !vis.length;
+      cbtn.classList.toggle('tc-coll-hide', !vis.length);
+      cbtn.dataset.shut = allShut ? '1' : '0';
+      cbtn.textContent = allShut ? '▸ 列表全部展开' : '▾ 列表全部收起';
+      cbtn.title = allShut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头';
+    }
+  };
+  const qInput = document.getElementById('tcCollQ');
+  const qClear = document.getElementById('tcCollQClear');
+  const clearCollSearch = () => {
+    state.tcCollQ = '';
+    if (qInput) { qInput.value = ''; qInput.focus(); }
+    if (qClear) qClear.hidden = true;
+    applyCollFilter();
+  };
+  if (qInput) {
+    qInput.oninput = () => {
+      state.tcCollQ = qInput.value || '';
+      if (qClear) qClear.hidden = !qInput.value;
+      applyCollFilter();
+    };
+    qInput.onkeydown = (ev) => {
+      if (ev.key === 'Escape' && qInput.value) { ev.preventDefault(); clearCollSearch(); }
+    };
+  }
+  if (qClear) qClear.onclick = (ev) => { ev.preventDefault(); clearCollSearch(); };
+  const noResClear = document.getElementById('tcCollNoResClear');
+  if (noResClear) noResClear.onclick = () => clearCollSearch();
+  view.querySelectorAll('[data-tcgenre]').forEach(b => b.onclick = () => {
+    const g = b.dataset.tcgenre || '';
+    state.tcGenre = g === state.tcGenre ? '' : g;
+    state.tcCollOpen = '';
+    refreshKeep();
+  });
+  const tcCollapseBtn = document.getElementById('tcCollapseAll');
+  if (tcCollapseBtn) tcCollapseBtn.onclick = () => {
+    // 搜索时只收起/展开当前看得见的合集，别把被搜索藏掉的一起改了
+    const ids = [...view.querySelectorAll('.tc-list .tc-group-card[data-coll-id]:not(.tc-coll-hide)')].map(card => card.dataset.collId || '').filter(Boolean);
+    if (!ids.length) return;
+    const shut = !ids.every(id => state.tcCollShut.has(id));
+    ids.forEach(id => { if (shut) state.tcCollShut.add(id); else state.tcCollShut.delete(id); });
+    saveCollShut();
+    view.querySelectorAll('.dl-group.tc-group-card').forEach(card => {
+      const id = card.dataset.collId || '';
+      if (!ids.includes(id)) return;
+      card.classList.toggle('shut', shut);
+      const bodyEl = card.querySelector('.tc-group-body');
+      if (bodyEl) bodyEl.classList.toggle('hidden', shut);
+      const hd = card.querySelector('[data-coll-shut]');
+      if (hd) hd.title = (shut ? '展开' : '收起') + '这个合集';
+    });
+    tcCollapseBtn.dataset.shut = shut ? '1' : '0';
+    tcCollapseBtn.textContent = shut ? '▸ 列表全部展开' : '▾ 列表全部收起';
+    tcCollapseBtn.title = shut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头';
+  };
   view.querySelectorAll('[data-coll-view]').forEach(b => b.onclick = () => {
     state.tcCollView = b.dataset.collView === 'list' ? 'list' : 'tiles';
     try { localStorage.setItem('tcCollView', state.tcCollView); } catch (e) {}
@@ -4527,25 +5343,158 @@ async function renderTagCollPage(allItems) {
           setTimeout(() => { if (btn.dataset.armed === '1') { btn.dataset.armed = ''; btn.textContent = '🗑 删除'; btn.classList.remove('armed'); } }, 3200);
           return;
         }
-        try { await api('/api/downloads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) }); toast('已删除'); refresh(); }
+        try { releasePlayerFile(); await api('/api/downloads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: it.path }) }); toast('已删除'); refresh(); }
         catch (e) { toast('删除失败：' + e.message, 5000); }
       }
     });
     const th = card.querySelector('.dl-thumb');
     if (th) th.onclick = (ev) => { if (ev.target.closest('[data-act]') || ev.target.closest('[data-sel]')) return; playIt(); };
   });
+  applyCollFilter();
   fillRowMeta();
 }
 
-async function renderDownloads() {
+// ── 抽帧封面 → 原站网页封面 ────────────────────────────────────────────────
+// 目录扫描进来的老文件没有下载记录（code 为空），v386 起用视频第 8 秒抽帧当封面。
+// 这里在抽帧图滚进视口时，用干净标题去 /api/search 找原站卡片，把它的网页封面
+// 换上去（结果进 localStorage，下次直接命中）。纯前端改动，后端不动。
+const WE_BCOV_KEY = 'webCoverCache_v1';
+let _webCovCache = (() => {
+  try { const o = JSON.parse(localStorage.getItem(WE_BCOV_KEY) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; }
+})();
+function _webCovSave() { try { localStorage.setItem(WE_BCOV_KEY, JSON.stringify(_webCovCache)); } catch (e) {} }
+const _webCovNorm = s => String(s || '').toLowerCase()
+  .replace(/[\s\u3000]+/g, '')
+  .replace(/[【】\[\]（）()·・\-—_，,。.！!？?：:；;「」『』]/g, '');
+function _webCovQuery(x) {
+  let s = String(x.title || x.name || '');
+  s = s.replace(/\.(mp4|mkv|ts|avi|flv|webm|mov|m4v)$/i, '');
+  s = s.replace(/^\s*\[[^\]]{1,60}\]\s*/, '');
+  s = s.replace(/[_\s]*(2160p|1080p|720p|480p|360p|4k)$/i, '').trim();
+  return s;
+}
+const _webCovJobs = [];
+let _webCovActive = 0;
+const _WEBCOV_MAX = 2;
+function _webCovPump() {
+  while (_webCovActive < _WEBCOV_MAX && _webCovJobs.length) {
+    const job = _webCovJobs.shift();
+    _webCovActive++;
+    Promise.resolve().then(job).catch(() => {}).finally(() => { _webCovActive--; _webCovPump(); });
+  }
+}
+function _webCovSeek(q) {
+  return new Promise(resolve => {
+    _webCovJobs.push(async () => {
+      let cover = '';
+      try {
+        const r = await api('/api/search?q=' + encodeURIComponent(q));
+        const its = Array.isArray(r && r.items) ? r.items : [];
+        const nq = _webCovNorm(q);
+        const good = it => /^https?:\/\//.test(String((it && it.cover) || ''));
+        let hit = its.find(it => good(it) && _webCovNorm(it.title) === nq);
+        if (!hit) {
+          hit = its.find(it => {
+            if (!good(it)) return false;
+            const nt = _webCovNorm(it.title);
+            return nt && (nt.includes(nq) || (nq.includes(nt) && nt.length >= 8));
+          });
+        }
+        if (hit) cover = String(hit.cover);
+      } catch (e) { cover = ''; }
+      if (cover) { _webCovCache[q] = { cover: cover, at: Date.now() }; _webCovSave(); }
+      resolve(cover);
+    });
+    _webCovPump();
+  });
+}
+let _webCovPend = [];
+let _webCovScrollBound = false;
+let _webCovTimer = null;
+let _webCovInflight = new Set();
+function _webCovSetImg(im, cover) {
+  if (!cover) return;
+  const orig = im.getAttribute('src') || '';
+  im.dataset.webcov = '1';
+  im.onerror = () => { im.onerror = null; im.style.display = ''; im.src = orig; };
+  im.src = imgSrc(cover);
+}
+function _webCovScan() {
+  if (!_webCovPend.length) { _stopWebCovTimer(); return; }
+  const vr = view.getBoundingClientRect();
+  const top = vr.top - 240, bottom = vr.bottom + 240;
+  const keep = [];
+  for (const e of _webCovPend) {
+    const im = e.im;
+    if (!im.isConnected || !view.contains(im)) continue;
+    if (im.dataset.webcov === '1') continue;
+    const r = im.getBoundingClientRect();
+    const near = r.bottom >= top && r.top <= bottom;
+    keep.push(e);
+    if (!near) continue;
+    const q = e.q;
+    const hit = _webCovCache[q];
+    if (hit && hit.cover) { _webCovSetImg(im, hit.cover); continue; }
+    if (_webCovInflight.has(q)) continue;
+    _webCovInflight.add(q);
+    _webCovSeek(q).then(cover => {
+      _webCovInflight.delete(q);
+      if (!cover) return;
+      for (const f of _webCovPend) {
+        if (f.q === q && f.im.isConnected && view.contains(f.im) && f.im.dataset.webcov !== '1') _webCovSetImg(f.im, cover);
+      }
+      _webCovPend = _webCovPend.filter(f => f.im.isConnected && view.contains(f.im) && f.im.dataset.webcov !== '1');
+    }).catch(() => { _webCovInflight.delete(q); });
+  }
+  // 剔除已处理/已离屏的（离屏保留也可以，但只保留已连接的，避免数组膨胀）
+  _webCovPend = keep.filter(e => e.im.isConnected && view.contains(e.im) && e.im.dataset.webcov !== '1');
+  if (_webCovPend.length) _startWebCovTimer(); else _stopWebCovTimer();
+}
+function _startWebCovTimer() {
+  if (_webCovTimer) return;
+  _webCovTimer = setInterval(_webCovScan, 600);
+}
+function _stopWebCovTimer() {
+  if (_webCovTimer) { clearInterval(_webCovTimer); _webCovTimer = null; }
+}
+function applyWebCovers(items) {
+  _webCovPend = [];
+  _stopWebCovTimer();
+  if (!_webCovScrollBound) {
+    _webCovScrollBound = true;
+    view.addEventListener('scroll', () => { _webCovScan(); }, { passive: true });
+    window.addEventListener('resize', () => { _webCovScan(); });
+  }
+  const byThumb = new Map();
+  (items || []).forEach(x => {
+    const c = String(x.cover || '');
+    if (c.startsWith('/api/local-thumb') && x.path) byThumb.set(c, x);
+  });
+  if (!byThumb.size) return;
+  const imgs = Array.from(view.querySelectorAll('img')).filter(im => byThumb.has(im.getAttribute('src') || ''));
+  if (!imgs.length) return;
+  imgs.forEach(im => {
+    const x = byThumb.get(im.getAttribute('src') || '');
+    const q = _webCovQuery(x);
+    if (!q) return;
+    const hit = _webCovCache[q];
+    if (hit && hit.cover) { _webCovSetImg(im, hit.cover); return; }
+    _webCovPend.push({ im: im, q: q });
+  });
+  if (_webCovPend.length) { _webCovScan(); _startWebCovTimer(); }
+}
+
+async function renderDownloads(prefetched) {
   const mySeq = ++dlRenderSeq;
   const myView = viewSeq;   // 除了下载页自己的重画序号，还要认「整页已经切走了」
-  let d;
-  try { d = await api('/api/downloads'); }
-  catch (e) {
-    if (mySeq !== dlRenderSeq || myView !== viewSeq) return;
-    view.innerHTML = `<h1>下载管理</h1><div class="empty">读取失败：${esc(e.message)}</div>`;
-    return;
+  let d = prefetched || null;
+  if (!d) {
+    try { d = await dlApiGet(); }
+    catch (e) {
+      if (mySeq !== dlRenderSeq || myView !== viewSeq) return;
+      view.innerHTML = `<h1>下载管理</h1><div class="empty">读取失败：${esc(e.message)}</div>`;
+      return;
+    }
   }
   // 这中间又发起过别的重画（边打字边搜就会出现），这次的结果已经过期，直接丢掉
   if (mySeq !== dlRenderSeq || myView !== viewSeq) return;
@@ -4554,7 +5503,12 @@ async function renderDownloads() {
   // 以后不会再出现「一边有、一边没有」的偏差。
   const scope = state.dlScope === 'link' ? 'link' : 'all';
   const allItems = d.items || [];
-  if (state.dlPage === 'tagcoll') { renderTagCollPage(allItems); return; }
+  if (state.dlPage === 'tagcoll') {
+    // 首次进标签合集要走 3MB 接口：先把「正在加载」放出来，别让点按钮像没反应
+    if (!document.querySelector('.tc-coll-search')) view.innerHTML = `<h1>🗂 按标签组合集</h1><div class="loading">正在加载标签合集…</div>`;
+    renderTagCollPage(allItems);
+    return;
+  }
   const linkItems = allItems.filter(x => (x.genre || '').trim() === '链接下载');
   // 登记过的本地文件夹合集：条目由后端现扫（20 秒缓存），跟链接下载并排显示，
   // 封面就是本地抽帧图，能改封面 / 改名 / 整组连播 —— 走的还是同一套构件
@@ -4605,16 +5559,20 @@ async function renderDownloads() {
     state.dlFlat = fl;
   }
   // 作者下钻过滤（点方块进入）：只看这一组，抬头带「返回全部」
-  const inAuthor = !state.dlFlat && state.dlAuthor && items.some(x => gkey(x) === state.dlAuthor);
+  const inAuthor = !state.dlFlat && state.dlAuthor && items.some(x => gkey(x) === state.dlAuthor || (x.subfolder && subKeyOf(x) === state.dlAuthor));
   if (!inAuthor) state.dlAuthor = '';
   // 搜索是在「全部下载」里搜 —— 不受当前类型胶囊 / 合集下钻的限制，
   // 不然在「里番」这一格搜 MMD 会得到 0 条，看着像没搜到
   const q = dlQuery();
+  // 大合集内部自己的「全部视频」摊开：只摊开当前这个大合集及其子合集，跟顶部外层「全部视频」互不影响
+  const collFlat = !!(inAuthor && state.dlCollFlatFor === state.dlAuthor && !q);
+  const flatMode = !!(state.dlFlat || q || collFlat);
   const baseShown = q ? items
-    : inAuthor ? items.filter(x => gkey(x) === state.dlAuthor)
+    : inAuthor ? items.filter(x => gkey(x) === state.dlAuthor || (x.subfolder && subKeyOf(x) === state.dlAuthor))
     : (state.dlPage === 'done' ? items.filter(x => x.status === 'done') : items.filter(busyOf))
       .filter(x => state.dlGenre ? genreOf(x) === state.dlGenre : true);
-  const sortMode = dlSortMode();
+  // 进到某个合集里时，用这个合集自己记的排序档位，不跟全局/别的合集同步
+  const sortMode = (inAuthor && state.dlAuthor) ? dlCollSortOf(state.dlAuthor) : dlSortMode();
   // 名称排序按标题排；其余按时间/大小排，合集顺序跟着走（新下载的合集浮到最前）
   const shown = dlSorted(q ? baseShown.filter(x => dlMatch(x, q)) : baseShown, sortMode);
   const hits = shown.length;
@@ -4625,7 +5583,7 @@ async function renderDownloads() {
     ? (q ? `🔍 “${state.dlQ.trim()}” · ${scope === 'link' ? '命中' : '全库命中'} ${hits} 个 · ${sizeText(totalBytes)}`
       : scope === 'link' ? `🔗 ${shown.length} 个任务 · ${sizeText(totalBytes)} · ${done} 个已完成`
       : state.dlFlat ? `📄 全部视频 · ${shown.length} 个 · ${sizeText(totalBytes)} · ${new Set(shown.map(gkey)).size} 个合集`
-      : inAuthor ? `🎬 ${gFolder(state.dlAuthor)} · ${shown.length} 个 · ${sizeText(totalBytes)}`
+      : inAuthor ? `🎬 ${gFolderShort(state.dlAuthor)} · ${shown.length} 个 · ${sizeText(totalBytes)}`
       : state.dlGenre ? `${state.dlGenre === '__busy__' ? '下载中' : state.dlGenre} · ${shown.length} 个 · ${sizeText(totalBytes)}`
       : `${done} 个文件 · 共 ${sizeText(totalBytes)}`)
     : '';
@@ -4639,21 +5597,23 @@ async function renderDownloads() {
     state.dlGroupViewAll = gAll;
   }
   // 顶层和合集里的视图各记各的：改了合集里的排法不影响下载页顶层
-  const showTiles = state.dlFlat ? state.dlView === 'tiles' : (inAuthor ? innerViewOf(state.dlAuthor) === 'tiles' : state.dlView === 'tiles');
+  // 搜索命中时强制摊平：只画合集方块的话，命中 24 个也只看到 1 个方块，跟「没列出来」一样
+  const showTiles = collFlat ? innerViewOf(state.dlAuthor) === 'tiles'
+    : (state.dlFlat || q) ? state.dlView === 'tiles'
+    : (inAuthor ? innerViewOf(state.dlAuthor) === 'tiles' : state.dlView === 'tiles');
   // 标题右边常驻一个「下载中」小胶囊：有任务时红点呼吸，没任务时灰着显示 0
   const liveChip = `<span class="dl-livechip${active ? ' on' : ''}" id="dlLiveChip" title="${active ? '点一下跳到下面的队列' : '现在没有在下载的任务'}"><i></i>${active ? `下载中 ${live.length} · 排队 ${d.queue || 0}` : '下载中 0'}</span>`;
   // 合集抬头里不再放「方块 / 列表」：v302 起它挪到右上角那一排（合集里也显示），
   // 这里再来一颗就是同一页两个同样的切换器，还撞 id，看着像「多了一栏」
   const innerSwitch = '';
+  const collFlatBtnHtml = inAuthor
+    ? `<button class="mini${collFlat ? ' on' : ''}" id="dlCollFlat" title="${collFlat ? '回到按子合集分组' : '把这个大合集自己的视频和所有子合集视频全部摊开展示，不影响顶部外层的全部视频'}">${collFlat ? '← 按子合集分组' : '▤ 全部视频'}</button>`
+    : '';
   const authorBar = inAuthor
-    ? `<div class="dl-authorbar"><button class="mini" id="dlAuthorBack">← 全部</button><span class="dl-who-big">🎬 ${esc(gFolder(state.dlAuthor))}</span><i class="dl-gkind">${esc(gGenre(state.dlAuthor))}</i>${innerSwitch}</div>`
+    ? `<div class="dl-authorbar"><button class="mini" id="dlAuthorBack">← 全部</button><span class="dl-who-big">🎬 ${esc(gFolderShort(state.dlAuthor))}</span><i class="dl-gkind">${esc(gGenre(state.dlAuthor))}</i>${innerSwitch}${collFlatBtnHtml}</div>`
     : '';
   // 顶部的「正在下载」：任务列表直接铺在下载页里，一条一行，带进度 / 速度 / 剩余时间
-  const liveItems = items.filter(busyOf).sort((a, b) => {
-    const rank = x => (typeof x.status === 'string' && x.status.startsWith('downloading') ? 0
-      : x.status === 'paused' ? 1 : 2);
-    return rank(a) - rank(b) || (a.queue || 0) - (b.queue || 0);
-  });
+  const liveItems = dlqSortItems(items.filter(busyOf));
   loadDlqPref();
   const shut = queueIsShut();
   const tiles = queueIsTiles();
@@ -4728,7 +5688,7 @@ async function renderDownloads() {
     const shut = dlCollapsed.has(key);
     // 抬头就是文件夹名（= 视频名，序号已在后端去掉），作者只当小字标签
     const who = (list.find(x => x.author && x.author !== '未归类') || {}).author || '';
-    const label = folder || who || '未归类';
+    const label = inAuthor ? gFolderShort(key) : (folder || who || '未归类');
     const isWho = !!who && label === who;
     const whoTag = who && who !== '未归类' && !isWho ? ` · 👤 ${esc(who)}` : '';
     return `<section class="dl-group${shut ? ' shut' : ''}" data-author="${esc(who)}" data-genre="${esc(kind)}" data-key="${esc(key)}">
@@ -4753,18 +5713,22 @@ async function renderDownloads() {
     </section>`;
   }).join('');
   // 文件夹方块视图：每个「类型/作者」一个方块，封面取这一组最新的文件，点进去过滤到这一组
-  const tileHtml = [...groups.entries()].map(([key, list]) => {
+  const tileHtmlOf = (key, list) => {
+
     const folder = gFolder(key);
     const who = (list.find(x => x.author && x.author !== '未归类') || {}).author || '';
     const kind = gGenre(key);
     const bytes = list.reduce((s, x) => s + (x.size || 0), 0);
-    const latest = pickCover(key, list);
+    const covs = pickCovers(key, list);
+    const latest = covs[0];
     const busy = list.some(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused'));
-    const label = folder || who || '未归类';
+    // 子合集是三段 key「类型|||外层文件夹|||子合集名」，方块标题必须取最后一段，
+    // 不然外层文件夹一改名，里面每个子合集的标题也跟着变成外层的名字
+    const label = gFolderShort(key) || folder || who || '未归类';
     return `<div class="dl-tile" data-tile="${esc(key)}" title="查看 ${esc(label)}">
       <div class="dl-tile-thumb">
         ${groupselBox(key, list)}
-        ${latest && latest.cover ? `<img loading="lazy" src="${esc(imgSrc(latest.cover))}" onerror="this.style.display='none'" />` : `<span class="dl-tile-ph">📁</span>`}
+        ${latest && latest.cover ? `<img loading="lazy" src="${esc(imgSrc(latest.cover))}" data-covs="${esc(covs.map(c => imgSrc(c.cover)).join('|'))}" onerror="var a=(this.dataset.covs||'').split('|'),i=+this.dataset.ci||0;if(++i<a.length){this.dataset.ci=i;this.src=a[i];}else this.style.display='none';" />` : `<span class="dl-tile-ph">📁</span>`}
         ${busy ? '<i class="dl-tile-busy"></i>' : ''}
         ${state.dlGenre ? '' : `<i class="dl-tile-kind">${esc(kind)}</i>`}
         ${(state.covers || {})[key] ? `<button class="dl-coverbtn on" data-cover-reset="${esc(key)}" title="恢复自动封面（用组里第一个有封面的）">↺</button>` : ''}
@@ -4778,9 +5742,11 @@ async function renderDownloads() {
         ${kind === '本地文件夹' ? `<button class="dl-tile-folder" data-coll-remove="${esc(key)}" title="从这个列表里拿掉（磁盘上的文件一个都不动）">✕ 移除</button>` : ''}
         <button class="dl-tile-folder" data-folder-of="${esc(key)}" title="在资源管理器里打开这个合集的目录">📂 文件夹</button>
       </div>
-      <button class="dl-pen" data-ren-group="${esc(folder)}" data-ren-genre="${esc(kind)}" data-ren-key="${esc(key)}" title="${list.length === 1 ? '给这个视频改名（磁盘文件一起改）' : '给这个合集改名（文件夹一起改）'}">✎</button>
+      <button class="dl-pen" data-ren-group="${esc(label)}" data-ren-genre="${esc(kind)}" data-ren-key="${esc(key)}" title="${list.length === 1 ? '给这个视频改名（磁盘文件一起改）' : '给这个合集改名（文件夹一起改）'}">✎</button>
     </div>`;
-  }).join('');
+
+  };
+  const tileHtml = [...groups.entries()].map(([key, list]) => tileHtmlOf(key, list)).join('');
   // 顶层用顶部那排按钮，合集里用抬头条最右边那排，两边各记各的
   // 「合集内视图」平时只是一个按钮，点开才把「全部方块 / 全部列表」露出来
   const vsRows = state.dlGroupViewAll === 'rows';
@@ -4797,6 +5763,15 @@ async function renderDownloads() {
   // 「全部视频」：把所有合集打散，一个文件一张卡 / 一行，不再按类型和合集分组
   const flatBtn = items.length
     ? `<button class="mini${state.dlFlat ? ' on' : ''}" id="dlFlat" title="${state.dlFlat ? '回到按类型 / 合集归类' : '所有视频摊平，不分类型和合集'}">${state.dlFlat ? '← 按合集分组' : '▤ 全部视频'}</button>`
+    : '';
+  // 「已完成」页一键连播：外层大合集没摊平时，只连播这个大合集直属的视频，不把子合集塞进队列；
+  // 进入子合集 / 点了合集内「全部视频」/ 外层「全部视频」/ 搜索时，才按当前屏的 shown 全连播。
+  const directOnlyPlayAll = !!(inAuthor && !state.dlFlat && !q && !collFlat
+    && (state.dlAuthor || '').split('|||').length === 2
+    && shown.some(x => x.subfolder));
+  const playAllQueue = (directOnlyPlayAll ? shown.filter(x => !x.subfolder) : shown).filter(x => x.exists);
+  const playAllDoneBtn = state.dlPage === 'done' && playAllQueue.length
+    ? `<button class="mini dl-playall" id="dlPlayAllDone" title="${directOnlyPlayAll ? '按当前的排序，只把当前这个大合集自己的视频从头连着播（不含子合集）' : '按当前的排序，把这一屏所有下好的片子从头连着播'}">▶ 全部播放（${playAllQueue.length}）</button>`
     : '';
   // 「列表 / 方块」统一放在每行的最右端：顶层在「📂 下载目录」右边、合集抬头在「📂 文件夹」右边
   const viewSwitch = items.length
@@ -4815,32 +5790,47 @@ async function renderDownloads() {
     ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}</div>`
     : '';
   // 摊平列表：同一个合集的文件挨在一起，但不画抬头、不分类型
-  const flatList = state.dlFlat ? dlSorted(shown, sortMode) : [];
+  const flatList = flatMode ? dlSorted(shown, sortMode) : [];
   const emptyTxt = scope === 'link'
     ? '还没有从外部链接下过东西。在上面粘一个链接试试。'
     : '还没有下载。在影片页点「⬇ 下载」，或用顶栏「☑ 批量下载」勾一批。';
+  // 进到「www.bilibili.com」这层时，里面带子文件夹的片子收成一张「子合集方块」，
+  // 点它才展开里面的视频；没子文件夹的片子照常铺着
+  const subCollHtml = (() => {
+    if (!inAuthor || !showTiles || collFlat || (state.dlAuthor || '').split('|||').length > 2) return '';
+    const subMap = new Map();
+    shown.forEach(x => { if (x.subfolder) {
+      const k = subKeyOf(x);
+      if (!subMap.has(k)) subMap.set(k, []);
+      subMap.get(k).push(x);
+    }});
+    if (!subMap.size) return '';
+    const direct = shown.filter(x => !x.subfolder).map(x => fileTileHtml(x)).join('');
+    const cards = [...subMap.entries()].map(([k, list]) => tileHtmlOf(k, list)).join('');
+    return `<div class="dl-tiles">${direct}${cards}</div>`;
+  })();
   const bodyHtml = !items.length
     ? `<div class="empty">${emptyTxt}</div>`
     : (q && !shown.length)
       ? `<div class="empty dl-nores">在全部 ${items.length} 个${scope === 'link' ? '链接任务' : '下载'}里没找到跟 <b>${esc(state.dlQ.trim())}</b> 有关的片子。<br />
          能搜标题、${scope === 'link' ? '站点' : '作者、类型'}、文件夹名，多个词用空格隔开（要全部命中）。<br />
          <button class="mini" id="dlSearchReset">清掉搜索，看全部 ${items.length} 个</button></div>`
-    : (state.dlFlat
+    : (flatMode
       ? (flatList.length
         ? (showTiles
           ? `<div class="dl-tiles">${flatList.map(x => fileTileHtml(x, true)).join('')}</div>`
           : `<div class="dl-rows">${flatList.map(x => fileRowHtml(x, true)).join('')}</div>`)
         : '<div class="empty">这里没有匹配的视频。</div>')
       : inAuthor
-      ? (showTiles
+      ? (subCollHtml || (showTiles
         ? `<div class="dl-tiles">${shown.map(x => fileTileHtml(x)).join('')}</div>`
-        : `<div class="dl-rows">${shown.map(x => fileRowHtml(x)).join('')}</div>`)
+        : `<div class="dl-rows">${shown.map(x => fileRowHtml(x)).join('')}</div>`))
       : (showTiles
         ? (groups.size ? `<div class="dl-tiles">${tileHtml}</div>` : `<div class="empty">这个类型下还没有下载。</div>`)
         : (groups.size ? groupHtml : `<div class="empty">这个类型下还没有下载。</div>`)));
   const sortOpen = !!state.dlSortOpen;
   const sortBar = items.length > 1 ? `<div class="dl-vswbox${sortOpen ? ' open' : ''}" id="dlSortBox">
-      <button id="dlSortToggle" class="dl-vs-toggle${sortOpen ? ' open' : ''}" title="按下载时间 / 大小 / 名称排，合集顺序跟着变"><span>排序</span><i class="dl-vs-cur">${esc(dlSortLabel(sortMode))}</i><b class="dl-vs-caret">▾</b></button>
+      <button id="dlSortToggle" class="dl-vs-toggle${sortOpen ? ' open' : ''}" title="排当前这一页；每个合集各自记自己的排序，不跟别的合集同步"><span>排序</span><i class="dl-vs-cur">${esc(dlSortLabel(sortMode))}</i><b class="dl-vs-caret">▾</b></button>
       <div class="dl-vs-pop" id="dlSortPop" role="menu">
         ${DL_SORTS.map(([v, label]) => `<button data-sort="${v}" class="${sortMode === v ? 'on' : ''}">${esc(label)}</button>`).join('')}
       </div>
@@ -4855,10 +5845,12 @@ async function renderDownloads() {
   // 链接页下面那两块：粘链接直接下、底部支持网站清单
   const lkInputBox = `<div class="lk-box" id="lkBox">
       <div class="lk-row">
-        <input id="lkUrl" placeholder="粘影片链接，或 missav 番号（例 SLK-001）" />
+        <input id="lkUrl" placeholder="粘影片链接，或 missav 番号（例 SLK-001）；B站合集先点「列出分集」" />
         <button class="mini on" id="lkGo">开始下载</button>
+        <button class="mini" id="lkList" title="列出 B站 / YouTube 等站点的合集分集，再一键全部下载">📋 列出分集</button>
       </div>
-      <div class="lk-tips">直链 mp4 / m3u8 也行；页面链接先走 yt-dlp，认不出时自动从页面里抠直链。</div>
+      <div class="lk-tips">直链 mp4 / m3u8 也行；页面链接先走 yt-dlp，认不出时自动从页面里抠直链。合集 / 多 P 视频点「📋 列出分集」，再一键全部下载。</div>
+      <div id="lkListBox"></div>
     </div>`;
   // 本地文件夹当合集：挑一个装着视频的文件夹，扫出来直接丢给播放器连播
   const lkfBox = scope === 'link' ? `<div class="lk-box lkf-box" id="lkfBox">
@@ -4882,7 +5874,7 @@ async function renderDownloads() {
     const el = document.getElementById(id);
     if (!el) return;
     const on = document.activeElement === el;
-    if (el.value || on) dlKeepInputs[id] = { v: el.value, on, s: el.selectionStart, e: el.selectionEnd };
+    if (el.value) dlKeepInputs[id] = { v: el.value, on, s: el.selectionStart, e: el.selectionEnd };
   });
   view.innerHTML = `<div class="dl-top"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
     <div class="dl-actions">
@@ -4893,6 +5885,7 @@ async function renderDownloads() {
     ${items.length ? `<button class="mini${dlSelMode ? ' on' : ''}" id="dlSelToggle" title="${dlSelMode ? '退出选择模式' : '打开后每张卡左上角有勾选框，可以一次删掉 / 取消一批'}">☑ 批量选择</button>` : ''}
     ${linkLive ? `<button class="mini on" id="dlGoLink" title="外部链接下载有任务在跑，点一下去那一页看">🔗 外部链接下载 下载中 ${linkLive}</button>` : ''}
     ${flatBtn}
+    ${playAllDoneBtn}
     ${rightStack}</div></div>`
     + (scope === 'link' ? lkInputBox + lkfBox : '')
     + pageBar
@@ -4907,7 +5900,7 @@ async function renderDownloads() {
     if (!el) return;
     const k = dlKeepInputs[id];
     el.value = k.v;
-    if (k.on) { try { el.focus({ preventScroll: true }); el.setSelectionRange(k.s, k.e); } catch (e) {} }
+    if (k.on && el.value === k.v) { try { el.focus({ preventScroll: true }); el.setSelectionRange(k.s, k.e); } catch (e) {} }
   });
   // 从详情页跳过来的那一条：滚到它并闪一下（state.dlFocus 4.5 秒后自己失效）
   if (state.dlFocus) {
@@ -4951,7 +5944,7 @@ async function renderDownloads() {
         renderDownloads();
       };
     });
-    const pick = state.dlFlat ? flatList : shown;
+    const pick = flatMode ? flatList : shown;
     const bAll = document.getElementById('dlSelAll');
     if (bAll) bAll.onclick = () => { pick.forEach(x => dlSel.add(x.path)); renderDownloads(); };
     const bInv = document.getElementById('dlSelInv');
@@ -5000,7 +5993,10 @@ async function renderDownloads() {
   };
   document.querySelectorAll('#dlSortPop [data-sort]').forEach(b => {
     b.onclick = () => {
-      try { localStorage.setItem('dlSort', b.dataset.sort); } catch (e) {}
+      try {
+        if (inAuthor && state.dlAuthor) localStorage.setItem('dlCollSort:' + state.dlAuthor, b.dataset.sort);
+        else localStorage.setItem('dlSort', b.dataset.sort);
+      } catch (e) {}
       state.dlSortOpen = false;
       renderDownloads();
     };
@@ -5027,7 +6023,9 @@ async function renderDownloads() {
       const next = sInp.value;
       if ((state.dlQ || '') === next) return;
       state.dlQ = next;
-      if (state.dlQ) { state.dlAuthor = ''; state.dlFlat = false; }
+      // 搜索时不要再强制 dlFlat=false：那会让命中结果缩成合集方块。视图是否摊平交给渲染层按 q 判断，
+      // 也不改用户的 dlFlat 偏好，清空搜索后自然回到原来的排法
+      if (state.dlQ) { state.dlAuthor = ''; }
       renderDownloads().then(() => {
         const el = document.getElementById('dlSearchInput');
         if (!el) return;
@@ -5149,18 +6147,27 @@ async function renderDownloads() {
     dlCleanupTop.disabled = false;
   };
   const backBtn = document.getElementById('dlAuthorBack');
-  if (backBtn) backBtn.onclick = () => navBackOr(() => showDownloads('', scope));
+  if (backBtn) backBtn.onclick = () => {
+    state.dlCollFlatFor = '';
+    navBackOr(() => showDownloads('', scope));
+  };
+  const collFlatEl = document.getElementById('dlCollFlat');
+  if (collFlatEl) collFlatEl.onclick = () => {
+    state.dlCollFlatFor = collFlat ? '' : state.dlAuthor;
+    renderDownloads();
+  };
   view.querySelectorAll('.dl-type').forEach(b => {
     b.onclick = () => {
       const g = b.dataset.genre || '';
       state.dlGenre = g === state.dlGenre ? '' : g;
-      renderDownloads();
+      // 纯前端筛选：直接用已经拉到的内存数据同步画，不等 /api/downloads
+      renderDownloads(_dlApiCache.data || undefined);
     };
   });
   view.querySelectorAll('.dl-page').forEach(b => {
     b.onclick = () => {
       const p = b.dataset.dlpage || 'busy';
-      if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(); }
+      if (state.dlPage !== p) { state.dlPage = p; state.dlGenre = ''; renderDownloads(_dlApiCache.data || undefined); }
     };
   });
   const vList = document.getElementById('dlViewList');
@@ -5174,7 +6181,7 @@ async function renderDownloads() {
       saveTileViews();
     }
     else { state.dlView = 'list'; saveDlView(); }
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
   };
   if (vTiles) vTiles.onclick = () => {
     if (inAuthor) {
@@ -5185,7 +6192,7 @@ async function renderDownloads() {
       saveTileViews();
     }
     else { state.dlView = 'tiles'; saveDlView(); }
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
   };
   const allGrid = document.getElementById('dlAllGrid');
   if (allGrid) allGrid.onclick = () => {
@@ -5193,7 +6200,14 @@ async function renderDownloads() {
     state.dlGroupViews = {};
     state.dlVsOpen = false;
     saveGroupViewAll(); saveGroupViews();
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
+  };
+  // 「▶ 全部播放」：按当前这一屏的排序，把所有存在的片子串成一个队列从第一集连播
+  const playAllDone = document.getElementById('dlPlayAllDone');
+  if (playAllDone) playAllDone.onclick = () => {
+    const okList = playAllQueue.slice();
+    if (!okList.length) { toast('这一页还没有下好的片子'); return; }
+    playLocal(okList[0], { queue: okList, index: 0, autoplay: true });
   };
   const allRows = document.getElementById('dlAllRows');
   if (allRows) allRows.onclick = () => {
@@ -5201,13 +6215,13 @@ async function renderDownloads() {
     state.dlGroupViews = {};
     state.dlVsOpen = false;
     saveGroupViewAll(); saveGroupViews();
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
   };
   const vsToggle = document.getElementById('dlVsToggle');
   if (vsToggle) vsToggle.onclick = ev => {
     ev.stopPropagation();
     state.dlVsOpen = !state.dlVsOpen;
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
   };
   // 展开着的时候点别处就收回去（toggle 自己在 dlVsBox 里，不受影响）
   if (vsDocCloser) { document.removeEventListener('mousedown', vsDocCloser, true); vsDocCloser = null; }
@@ -5217,7 +6231,7 @@ async function renderDownloads() {
       document.removeEventListener('mousedown', vsDocCloser, true);
       vsDocCloser = null;
       state.dlVsOpen = false;
-      renderDownloads();
+      renderDownloads(_dlApiCache.data || undefined);
     };
     document.addEventListener('mousedown', vsDocCloser, true);
   }
@@ -5229,7 +6243,7 @@ async function renderDownloads() {
     if (shutNow) keys.forEach(k => dlCollapsed.delete(k));
     else keys.forEach(k => dlCollapsed.add(k));
     saveDlCollapsed();
-    renderDownloads();
+    renderDownloads(_dlApiCache.data || undefined);
   };
   view.querySelectorAll('[data-tile-view]').forEach(b => {
     b.onclick = ev => {
@@ -5241,7 +6255,7 @@ async function renderDownloads() {
       if (v === fallback) delete state.dlTileViews[k];
       else state.dlTileViews[k] = v;
       saveTileViews();
-      renderDownloads();
+      renderDownloads(_dlApiCache.data || undefined);
     };
   });
   view.querySelectorAll('[data-group-view]').forEach(b => {
@@ -5253,7 +6267,7 @@ async function renderDownloads() {
       if (v === (state.dlGroupViewAll === 'rows' ? 'rows' : 'grid')) delete state.dlGroupViews[k];
       else state.dlGroupViews[k] = v;
       saveGroupViews();
-      renderDownloads();
+      renderDownloads(_dlApiCache.data || undefined);
     };
   });
   view.querySelectorAll('.dl-tile[data-tile]').forEach(t => {
@@ -5267,7 +6281,16 @@ async function renderDownloads() {
   });
   // 「▶ 播放全部」：合集抬头和合集方块上都有一颗，按当前排序把整组串起来放
   const playGroup = key => {
-    const list = groups.get(key) || [];
+    // 外层合集只连播自己的直属视频，子合集里的内容留到子合集自己的「播放」里；
+    // 进了某个子合集（列表视图里分组键仍是外层 key）时，抬头那颗「播放全部」只播这个子合集。
+    let list;
+    if (key.split('|||').length > 2) {
+      list = shown.filter(x => x.subfolder && subKeyOf(x) === key);
+    } else {
+      const raw = groups.get(key) || [];
+      const subOnly = raw.length > 0 && raw.every(x => x.subfolder && subKeyOf(x) === state.dlAuthor);
+      list = subOnly ? raw : raw.filter(x => !x.subfolder);
+    }
     // 合集自己记过排序档位（扫文件夹时落的是 custom = 文件名自然序）就用它，
     // 别让全局的「按时间」把这个顺序打乱
     const own = soloSortOf(key);
@@ -5294,7 +6317,8 @@ async function renderDownloads() {
     fb.onclick = async ev => {
       ev.stopPropagation();
       const k = fb.dataset.folderOf;
-      const rec = items.find(i => gkey(i) === k);
+      const rec = items.find(i => gkey(i) === k) ||
+        (k.split('|||').length > 2 ? items.find(i => i.subfolder && subKeyOf(i) === k) : null);
       if (!rec) return;
       const target = rec.path.replace(/[\\/][^\\/]+$/, '');
       try { await api('/api/open-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: target }) }); }
@@ -5317,6 +6341,8 @@ async function renderDownloads() {
       }
     };
   });
+  const dlPlayQ = items.filter(i => i.exists && !/\.ts$/i.test(i.name || i.path || ''));
+  const playFromList = x => playLocal(x, { queue: dlPlayQ, index: Math.max(0, dlPlayQ.findIndex(i => i.path === x.path)), keepOrder: true });
   view.querySelectorAll('.dl-tile[data-file]').forEach(t => {
     t.onclick = ev => {
       if (ev.target.closest('.dl-ren') || ev.target.closest('.dl-pen')) return;
@@ -5329,7 +6355,7 @@ async function renderDownloads() {
         return;
       }
       if (!rec.exists) { toast('这个文件还没下好，先等它下完'); return; }
-      playLocal(rec);
+      playFromList(rec);
     };
     // 右键 = 列表视图那一排操作（方块上放不下六个按钮）
     t.oncontextmenu = ev => {
@@ -5499,9 +6525,68 @@ async function renderDownloads() {
       }
     };
     if (lkGoBtn) lkGoBtn.onclick = fireLink;
+    const lkListBtn = document.getElementById('lkList'), lkListBox = document.getElementById('lkListBox');
+    if (lkListBtn && lkListBox) lkListBtn.onclick = async () => {
+      const u = (lkInput && lkInput.value || '').trim();
+      if (!u) { toast('先粘一个合集 / 频道地址'); if (lkInput) lkInput.focus(); return; }
+      lkListBtn.disabled = true;
+      lkListBox.innerHTML = '<p class="cs-empty">正在列出分集…</p>';
+      try {
+        const list = await api('/api/site-list?url=' + encodeURIComponent(u));
+        if (!list.length) { lkListBox.innerHTML = '<p class="cs-empty">这个地址没有列出分集，换个合集页地址试试。</p>'; return; }
+        const dlOne = it => api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: u,
+                                author: it.album || it.uploader || '', album: it.album || '' }) });
+        lkListBox.innerHTML = `<div class="cs-bulk"><button class="btn" id="lkDlAll">📥 全部下载（${list.length} 集）</button><button class="mini" id="lkGoQueue">📋 去下载页看队列</button><span class="hint" id="lkBulkTip"></span></div><div class="cs-grid">` + list.map(it => `
+          <div class="cs-tile" data-url="${esc(it.url || '')}" data-title="${esc(it.title || '')}">
+            <div class="cs-thumb">${it.thumbnail ? `<img loading="lazy" src="${esc(imgSrc(it.thumbnail))}">` : ''}<span class="cs-dur">${it.duration ? esc(fmtDur(it.duration)) : ''}</span></div>
+            <div class="cs-title" title="${esc(it.title || '')}">${esc(it.title || '')}</div>
+            <div class="cs-ops"><button class="mini b-play">▶ 播放</button><button class="mini b-dl">📥 下载</button></div>
+          </div>`).join('') + '</div>';
+        const gq = document.getElementById('lkGoQueue'); if (gq) gq.onclick = () => navDispatch('download');
+        lkListBox.querySelectorAll('.cs-tile').forEach(tile => {
+          tile.querySelector('.b-play').onclick = () => openCustomVideo({ url: tile.dataset.url, title: tile.dataset.title }, u);
+          tile.querySelector('.b-dl').onclick = async () => {
+            try { const it = list.find(x => (x.url || '') === tile.dataset.url) || { url: tile.dataset.url, title: tile.dataset.title };
+              await dlOne(it); toast('已排进队列'); }
+            catch (e) { toast('下载失败：' + e.message); }
+          };
+        });
+        const allBtn = document.getElementById('lkDlAll'), tip = document.getElementById('lkBulkTip');
+        allBtn.onclick = async () => {
+          allBtn.disabled = true;
+          let idx = 0, ok = 0, bad = 0;
+          const worker = async () => {
+            while (idx < list.length) {
+              const it = list[idx++];
+              try { await dlOne(it); ok++; } catch (e) { bad++; }
+              tip.textContent = `已排 ${ok + bad}/${list.length}${bad ? '（失败 ' + bad + '）' : ''}`;
+            }
+          };
+          await Promise.all([worker(), worker(), worker()]);
+          allBtn.disabled = false;
+          tip.textContent = `完成：已排 ${ok} 集${bad ? '，失败 ' + bad : ''}`;
+          toast(`已排进队列 ${ok} 集${bad ? '，失败 ' + bad : ''}`);
+          let timer = null;
+          const titles = new Set(list.map(it => String(it.title || '').trim()));
+          timer = setInterval(async () => {
+            try {
+              const d = await api('/api/downloads');
+              const mine = (d.items || []).filter(x => titles.has(String(x.title || '').trim()));
+              const done = mine.filter(x => x.status === 'done' || x.exists).length;
+              const busy = mine.filter(x => /downloading|queued|paused/.test(x.status || '')).length;
+              const fail = mine.filter(x => /fail|error/.test(x.status || '')).length;
+              tip.textContent = `已下 ${done}/${list.length} · 下载中 ${busy}${fail ? ' · 失败 ' + fail : ''}`;
+              if (!busy && done + fail >= list.length) { clearInterval(timer); timer = null; }
+            } catch (e) {}
+          }, 3000);
+        };
+      } catch (e) { lkListBox.innerHTML = '<p class="cs-err">列出失败：' + esc(e.message) + '</p>'; }
+      lkListBtn.disabled = false;
+    };
     if (lkInput) {
       lkInput.onkeydown = ev => { if (ev.key === 'Enter') fireLink(); };
-      if (!active) setTimeout(() => { const el = document.getElementById('lkUrl'); if (el) el.focus(); }, 0);
+      if (!active && !state.lkAutoFocused) { state.lkAutoFocused = true; setTimeout(() => { const el = document.getElementById('lkUrl'); if (el) el.focus(); }, 0); }
     }
     // 底部「支持的网站」清单：默认收起，点标题就地开合，不整页重画（滚动位置不动）
     const sitesToggle = document.getElementById('lkSitesToggle');
@@ -5644,7 +6729,7 @@ async function renderDownloads() {
     card.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async (ev) => {
       ev.stopPropagation();
       const act = btn.dataset.act;
-      if (act === 'play') playLocal(x);
+      if (act === 'play') playFromList(x);
       else if (act === 'site') { if (x.code) openVideo(x.code); else toast('这条下载没有记录影片编号'); }
       else if (act === 'tags') { openDlTagPop(x, btn); }
       else if (act === 'folder') { try { await api('/api/open-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path }) }); } catch (e) { toast(e.message); } }
@@ -5660,7 +6745,7 @@ async function renderDownloads() {
           return;
         }
         btn.textContent = '删除中…';
-        try { await api('/api/downloads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path }) }); toast('已删除'); renderDownloads(); }
+        try { releasePlayerFile(); await api('/api/downloads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: x.path }) }); toast('已删除'); renderDownloads(); }
         catch (e) { toast('删除失败：' + e.message, 5000); btn.textContent = '删除'; }
       }
     });
@@ -5673,12 +6758,13 @@ async function renderDownloads() {
         renderDownloads();
         return;
       }
-      playLocal(x);
+      playFromList(x);
     };
   });
   // 队列行按钮（📂 打开文件夹）在这里绑一次；之后 1.2 秒只局部刷新，不重绘整页
   bindDlqRows(document.getElementById('dlqInline'));
   fillRowMeta();
+  applyWebCovers(items);
   if (dlTimer) { clearInterval(dlTimer); dlTimer = null; }
   dlSig = dlStructSig(items);
   if (active) dlTimer = setInterval(refreshDlDyn, 1200);
@@ -6018,10 +7104,19 @@ const prefetchVideo = code => {
 };
 // opts.queue：从哪个顺序清单进来的（播放清单 / 站内系列），右栏就按这个顺序列
 // opts.autoplay：进来直接起播（从第一集播放、点顺序列表换集都走这条）
+// 换片时保住播放器全屏：openVideo / playLocal 会整块替换 view.innerHTML，
+// 旧 #stage 一被移除，浏览器就把 DOM 全屏连带退出，新 stage 也没带上 .fs/.pseudofs。
+// 重画前先读一次「是不是待在播放器全屏里」，新 stage 绑好后由 enterFs() 补回去。
+function stageFsWantedNow() {
+  const s = document.getElementById('stage');
+  return !!s && (s.classList.contains('fs') || s.classList.contains('pseudofs'));
+}
+
 async function openVideo(code, opts) {
   opts = opts || {};
+  const keepFs = stageFsWantedNow();
   stopDlBtnPoll();
-  const mySeq = viewSeq;
+  const mySeq = ++viewSeq;   // 换片即换代：让上一部片残留的 ended/onNext 闭包当场失效
   view.innerHTML = `<div class="loading">加载视频详情…</div>`;
   try {
     const v = await prefetchVideo(code);
@@ -6036,6 +7131,7 @@ async function openVideo(code, opts) {
     const cover = v.cover ? imgSrc(v.cover) : '';
     const src0 = (v.sources && v.sources[0]) || null;
     const qOpts = (v.sources || []).map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`).join('');
+    const hasSrc = (v.sources || []).length > 0;
     // 结构：第 1 行 = 播放器 + 右侧「播放清单」（清单高度跟播放器齐平，自己内部滚，
     // 谁也不 sticky —— 下滑页面时两者一起滚走，清单不会孤零零吊在上面）。
     // 第 2 行 = 标题/操作/简介/标签/相关/评论，通栏往右铺，占掉清单原先挤着的那块宽度。
@@ -6070,9 +7166,9 @@ async function openVideo(code, opts) {
           <span class="qdl-group">
             <span class="qdl-pick">
               <span class="qdl-label" id="qdlLabel" title="这里只决定下载哪一档；播放画质在播放器右下齿轮里改">下载画质：</span>
-              <select id="detailQuality" class="qsel" title="这里只决定下载哪一档；播放画质在播放器右下齿轮里改。同一部片可以同时下多个画质，每档各存一份">${qOpts}</select>
+              <select id="detailQuality" class="qsel"${hasSrc ? '' : ' disabled'} title="这里只决定下载哪一档；播放画质在播放器右下齿轮里改。同一部片可以同时下多个画质，每档各存一份">${qOpts || '<option value="">暂无片源</option>'}</select>
             </span>
-            <button id="detailDl" title="按左边选的清晰度下载这部（已下过的会标出来）">⬇ 下载</button>
+            <button id="detailDl" title="按左边选的清晰度下载这部（已下过的会标出来）"${hasSrc ? '' : ' disabled'}>⬇ 下载</button>
             <span class="qdl-tip" id="qdlTip" title="同一部片可以同时下多个画质，每档各存一份；已下载的档位会变成「✓ 已下载」">可同时下多档</span>
           </span>
         </div>
@@ -6223,7 +7319,8 @@ async function openVideo(code, opts) {
           body: JSON.stringify({
             codes: list.map(x => String(x.code)),
             items: list.map(x => ({ code: String(x.code), title: x.title || '' })),
-            quality: qv
+            quality: qv,
+            album: v.album || v.playlistTitle || String(list[0].title || '').replace(/\s+[0-9０-９]{1,3}\s*$/, '').trim()
           })
         });
         const dup = d.duplicates || [];
@@ -6255,7 +7352,7 @@ async function openVideo(code, opts) {
 
     // 作者：点名字按作者搜；订阅走站点的 /subscribe 表单（和收藏、点赞同一套 Cookie + _token）
     const artistLink = document.getElementById('artistLink');
-    if (artistLink) artistLink.onclick = (e) => { e.preventDefault(); showSearch(v.artist); };
+    if (artistLink) artistLink.onclick = (e) => { e.preventDefault(); showSearch(v.artist, 1, [], '', '', { date: '', duration: '', stype: 'video' }); };
     // 站点的默认头像只有 1x1，加载成功也看不出东西：低于 8px 就直接摘掉，露出首字母
     fixAvatars(view);
     const subBtn = document.getElementById('subBtn');
@@ -6409,6 +7506,17 @@ async function openVideo(code, opts) {
           if (!d.ok) throw new Error('站点没接受这个名字');
           await refreshActions();
           renderSavePanel();
+          // 记一份本机清单，返回清单页时哪怕站点列表慢/没刷新也立刻显示
+          try {
+            const key = 'myPls_v1';
+            let mine = JSON.parse(localStorage.getItem(key) || '[]');
+            if (!mine.some(x => String(x.id) === String(d.id || ''))) {
+              mine.unshift({ id: String(d.id || ('L' + Date.now())), title, code: v.code,
+                             cover: (document.querySelector('#detailVideo') || {}).poster || '' });
+              localStorage.setItem(key, JSON.stringify(mine.slice(0, 60)));
+            }
+          } catch (e) {}
+          _plsCache = { page: 0, d: null };
           toast(`已新建片单「${title}」，这部已经在里面`);
         } catch (e) {
           toast('新建失败：' + e.message);
@@ -6427,16 +7535,19 @@ async function openVideo(code, opts) {
     refreshActions();
     stageApi = bindStage(v, {
       onPrev: () => {
+        if (mySeq !== viewSeq) return;   // 已经切到别的片了，这个旧 handler 作废
         const pv = plQueuePrev(v._plQueue, v.code);
         if (!pv) { toast('这已经是清单里的第一条了', 2600); return; }
         openVideo(pv.code, { queue: v._plQueue, autoplay: true });
       },
       onNext: () => {
+        if (mySeq !== viewSeq) return;   // 已经切到别的片了，这个旧 handler 作废
         const nx = plQueueNext(v._plQueue, v.code);
         if (!nx) { toast('这已经是清单里的最后一条了', 2600); return; }
         openVideo(nx.code, { queue: v._plQueue, autoplay: true });
       },
       onEnded: o => {
+        if (mySeq !== viewSeq) return;   // 移除旧 video 触发的假 ended 不许覆盖新点击
         const nx = plQueueNext(v._plQueue, v.code);
         if (!nx) {
           if (o && o.wrap && v._plQueue && v._plQueue.length) {   // 循环清单：从第一集重来
@@ -6449,6 +7560,7 @@ async function openVideo(code, opts) {
         openVideo(nx.code, { queue: v._plQueue, autoplay: true });
       }
     });
+    if (keepFs && stageApi) stageApi.enterFs();
     // 「▶ 从第一集播放」/ 点顺序列表换集：进来就直接起播，镜头也回到播放器上
     if (opts.autoplay && stageApi) {
       setTimeout(() => {
@@ -6491,15 +7603,15 @@ async function openVideo(code, opts) {
       const b = e.currentTarget;
       // 已下载 / 下载中：点它跳到下载页并锁定这一条（goDlForCode 会摊平并闪烁定位）
       if (b.classList.contains('dl-done') || b.classList.contains('dl-busy')) {
-        goDlForCode(v.code);
+        goDlForCode(v.code, v.title);
         return;
       }
       dlNow(b);
     };
-    document.getElementById('tagSearch').onclick = () => showSearch(v.title);
+    document.getElementById('tagSearch').onclick = () => showSearch(v.title, 1, [], '', '', { date: '', duration: '', stype: 'video' });
     view.querySelectorAll('[data-tag]').forEach(t => t.onclick = () => {
-      if (t.dataset.kind === 'tag') showSearch('', 1, [t.dataset.tag]);
-      else showSearch(t.dataset.tag, 1, []);
+      if (t.dataset.kind === 'tag') showSearch('', 1, [t.dataset.tag], null, null, { date: '', duration: '', stype: 'video' });
+      else showSearch(t.dataset.tag, 1, [], '', '', { date: '', duration: '', stype: 'video' });
     });
   } catch (e) {
     if (mySeq !== viewSeq) return;
@@ -6695,6 +7807,8 @@ function plApply(info, cfg) {
     // 拖过高度以后，播放器不再是 16:9：控制条会压在画面上。把控制条那块高度让出来，
     // 画面只排在它上面 → 任何比例下都完整可见，不会被条挡住。
     stage.classList.toggle('pl-fit', cfg.h > 0);
+    if (cfg.w > 0) stage.style.width = Math.round(cfg.w) + 'px';
+    else stage.style.width = '';
     plReserve(stage);
   }
   if (typeof peekPlacer === 'function' && peekPlacer) peekPlacer();
@@ -6793,6 +7907,8 @@ function bindPlGrips(stage) {
     const side0 = side;
     let h = cfg.h > 0 ? cfg.h : baseH;
     const h0 = h;
+    let w = cfg.w > 0 ? cfg.w : 0;
+    const w0 = w > 0 ? w : st0.width / z;
     document.body.classList.add('pl-dragging', 'pl-drag-' + kind);
     info.wrap.classList.add('pl-show');
 
@@ -6803,7 +7919,8 @@ function bindPlGrips(stage) {
         side = Math.max(PL_SIDE_MIN, Math.min(sideMax, side0 - dx));   // 往右拖 = 右侧栏变窄 = 播放器变宽
       }
       if (kind !== 'width') h = Math.max(PL_H_MIN, Math.min(PL_H_MAX, h0 + dy));
-      plApply(info, { side, h });
+      if (kind !== 'height') w = Math.max(320, Math.min(info.wrap.clientWidth / z - 20, w0 + 2 * dx));
+      plApply(info, { side, h, w: kind !== 'height' ? w : (cfg.w || 0) });
       place();
     };
     const up = () => {
@@ -6813,6 +7930,7 @@ function bindPlGrips(stage) {
       document.body.classList.remove('pl-dragging', 'pl-drag-width', 'pl-drag-height', 'pl-drag-both');
       cfg.side = side;
       if (kind !== 'width') cfg.h = h;      // 只拖宽度那一下，高度别被顺带钉死
+      if (kind !== 'height') cfg.w = w;
       plSave(info.scope, cfg, videoKey);
       plApply(info, cfg);
       place();
@@ -6835,7 +7953,7 @@ function bindPlGrips(stage) {
       ev.preventDefault();
       ev.stopPropagation();
       plSave(info.scope, PL_DEF, videoKey);
-      cfg.side = PL_DEF.side; cfg.h = PL_DEF.h;
+      cfg.side = PL_DEF.side; cfg.h = PL_DEF.h; cfg.w = 0;
       plApply(info, PL_DEF);
       place();
       toast('播放器大小复位了');
@@ -6875,6 +7993,25 @@ function bindStage(v, opts) {
   const hint = document.getElementById('stageHint');
   const qsel = document.getElementById('detailQuality');
   if (!stage || !dv) return;
+  // 每次打开 / 切换视频都按视频真实宽高比自适应播放器，不再固定 16:9 留黑边
+  dv.addEventListener('loadedmetadata', () => {
+    const w = dv.videoWidth, h = dv.videoHeight;
+    if (!w || !h || stage.classList.contains('fs') || stage.classList.contains('pseudofs')) return;
+    const ar = w / h;
+    if (!isFinite(ar) || ar < 0.4 || ar > 4) return;
+    stage.style.setProperty('--stage-ar', String(ar));
+    stage.style.aspectRatio = '';
+    stage.style.height = '';
+    stage.classList.add('auto-ar');
+    stage.classList.remove('pl-fit');
+    try {
+      const m = plArMap(), k = stage.dataset.plKey;
+      if (k && m[k]) { delete m[k]; localStorage.setItem(PL_AR_KEY, JSON.stringify(m)); }
+    } catch (e) {}
+    plReserve(stage);
+    if (typeof peekPlacer === 'function' && peekPlacer) peekPlacer();
+    if (typeof plPlacer === 'function' && plPlacer) plPlacer();
+  });
   const sources = v.sources || [];
   let started = false;
   // 播放画质：只由播放器自己决定（齿轮 / 全屏画质菜单），跟详情页那个「下载清晰度」下拉无关。
@@ -6891,11 +8028,11 @@ function bindStage(v, opts) {
   dv.muted = muteSaved;
 
   // 画面填充：铺满（cover，不留黑边但可能裁边）/ 适应（contain，完整但留黑边）。
-  // 默认铺满 —— 播放器被拖成任何比例都填满，不会出现左右或下边的黑条。
+  // 默认适应 —— 任何比例都完整显示，不裁切画面；想要填满可点「铺满」切过去。
   // 选择存 localStorage['plFit']，在线播放和本地播放共用一份。
   const fitBtn = document.getElementById('pcFit');
-  let fitMode = 'cover';
-  try { if (localStorage.getItem('plFit') === 'contain') fitMode = 'contain'; } catch (e) {}
+  let fitMode = 'contain';
+  try { if (localStorage.getItem('plFit') === 'cover') fitMode = 'cover'; } catch (e) {}
   const applyFit = () => {
     stage.classList.toggle('fit-contain', fitMode === 'contain');
     if (fitBtn) {
@@ -6907,16 +8044,17 @@ function bindStage(v, opts) {
     }
     if (typeof plReserve === 'function') plReserve(stage);
   };
-  applyFit();
-  if (fitBtn) fitBtn.onclick = e => {
-    e.stopPropagation();
+  const toggleFit = () => {
     fitMode = fitMode === 'contain' ? 'cover' : 'contain';
     try { localStorage.setItem('plFit', fitMode); } catch (e2) {}
-    if (typeof peekPlacer === 'function' && peekPlacer) peekPlacer();
-    if (plPlacer) plPlacer();
     applyFit();
+    // 拖柄 / 悬浮位置重算只是辅助：偶发异常不能把这次模式切换整个打断
+    try { if (typeof peekPlacer === 'function' && peekPlacer) peekPlacer(); } catch (e3) {}
+    try { if (plPlacer) plPlacer(); } catch (e4) {}
     toast(fitMode === 'contain' ? '画面：适应（完整、可能留黑边）' : '画面：铺满（填满播放器）', 2200);
   };
+  applyFit();
+  if (fitBtn) fitBtn.onclick = e => { e.stopPropagation(); toggleFit(); };
 
   // ── 连播 / 倍速 / 循环：三件都记住上次选了什么 ──
   // 连播默认开（合集就该顺着播）；循环默认关；倍速默认 1。
@@ -7055,7 +8193,7 @@ function bindStage(v, opts) {
   dv.addEventListener('waiting', () => { syncPoster(); if (!dv.paused) hint.textContent = '缓冲中…'; });
   dv.addEventListener('error', () => {
     if (dv.videoWidth > 0 && dv.readyState >= 2) return;   // 播到一半某段烂了，别把画面撤掉
-    stage.classList.remove('loaded', 'playing', 'hasframes');
+    stage.classList.remove('ready', 'loaded', 'playing', 'hasframes');
     poster.classList.remove('dim');
     hint.textContent = '片源加载失败，换个清晰度试试';
   });
@@ -7066,7 +8204,7 @@ function bindStage(v, opts) {
     clearTimeout(stallTimer);
     stallTimer = setTimeout(() => {
       if (dv.videoWidth > 0 && dv.readyState >= 2) return;
-      stage.classList.remove('loaded', 'playing', 'hasframes');
+      stage.classList.remove('ready', 'loaded', 'playing', 'hasframes');
       poster.classList.remove('dim');
       hint.textContent = '这一档缓冲不出来，点一下重试或换个清晰度';
     }, 8000);
@@ -7090,7 +8228,7 @@ function bindStage(v, opts) {
     hint.textContent = '加载中…';
     // hasframes 一定要一起清掉：换清晰度时上一档已经有画面了，不清的话新片源还在
     // 缓冲、中间那个转圈却不显示，看着就像「按钮没了」。
-    stage.classList.remove('loaded', 'hasframes');
+    stage.classList.remove('ready', 'loaded', 'hasframes');
     stage.classList.add('playing');
     armStall();
     stageHls = await attachSource(dv, s.url, stageHls);
@@ -7104,7 +8242,7 @@ function bindStage(v, opts) {
       if (dv.paused && dv.currentTime === 0 && !hasFrames()) {
         hint.textContent = dv.error ? '片源加载失败，换个清晰度试试' : '点中间播放';
         poster.classList.remove('dim');
-        stage.classList.remove('loaded', 'hasframes');
+        stage.classList.remove('ready', 'loaded', 'hasframes');
       }
     }, 2200);
   };
@@ -7125,6 +8263,18 @@ function bindStage(v, opts) {
   let tapTimer = null;
   let uiManualHideUntil = 0; // 手动点隐后短暂压住 mousemove 唤醒，免得手一挪条又浮出来
   stage.addEventListener('click', e => {
+    // 控制条沉下去时 .pc 是 pointer-events:none：点在记忆里「铺满 / 适应」的位置
+    // 会穿透到画面、只把控制条唤出来而不切模式 —— 按按钮几何位置认领这次点击。
+    if (fitBtn && !stage.classList.contains('ui') && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      const fr = fitBtn.getBoundingClientRect();
+      if (fr.width > 0 && fr.height > 0 && e.clientX >= fr.left - 4 && e.clientX <= fr.right + 4 &&
+          e.clientY >= fr.top - 4 && e.clientY <= fr.bottom + 4) {
+        e.preventDefault(); e.stopPropagation();
+        showUI();
+        toggleFit();
+        return;
+      }
+    }
     if (e.target.closest('button') || e.target.closest('.pc') || e.target.closest('.pc-menu') ||
         e.target.closest('.pc-sub') || e.target.closest('select') || e.target.closest('input')) return;
     e.preventDefault();
@@ -7138,6 +8288,7 @@ function bindStage(v, opts) {
         if (stage.classList.contains('ui')) {
           stage.classList.remove('ui');
           uiPinned = false;
+          pauseUIHidden = dv.paused;   // 暂停时单击也真收起：不再靠 paused 类强制显示
           clearTimeout(uiTimer);
           uiManualHideUntil = Date.now() + 900;
         } else {
@@ -7187,6 +8338,7 @@ function bindStage(v, opts) {
   let fsIdle = null;
   const pokeTools = () => {
     if (!stage.classList.contains('fs') && !stage.classList.contains('pseudofs')) return;
+    if (dv.paused && pauseUIHidden) return;   // 暂停时单击收起了画面：全屏工具条也别跟着鼠标浮出来
     stage.classList.add('tools-on');
     clearTimeout(fsIdle);
     fsIdle = setTimeout(() => stage.classList.remove('tools-on'), 2200);
@@ -7207,6 +8359,7 @@ function bindStage(v, opts) {
   // 单看 ui 类会把这次点击误判成「已显示→收起」，条就永远点不开了。
   const wakeUI = realMove(() => {
     if (Date.now() < uiManualHideUntil) return; // 手动点隐后的短暂抑制
+    if (dv.paused && pauseUIHidden) return;     // 暂停时单击收起后，挪鼠标不自动弹回来，再点一下才显示
     uiWokeHidden = !stage.classList.contains('ui'); uiPinned = false; showUI();
   });
   stage.addEventListener('mousemove', wakeUI);
@@ -7275,6 +8428,7 @@ function bindStage(v, opts) {
   let uiTimer = null;
   let uiHold = 0;
   let uiPinned = false;   // 画面单击把控制条钉住：此时不自动隐藏，再单击画面才收
+  let pauseUIHidden = false; // 暂停时被单击收起：挪鼠标 / 离开画面都不自动弹出，再单击画面才显示
   let uiWokeHidden = false; // 这条是不是刚从「隐藏」被 mousemove 唤醒的：是的话下一次点击=展开（用户想看条），不是=收起
   // 指针压在控制条上（拖进度、调音量）时先别沉下去，但最多也就保 6 秒：
   // 手停在那儿看片不动，条同样要自己收起来，不能一直霸着画面。
@@ -7288,6 +8442,7 @@ function bindStage(v, opts) {
     stage.classList.remove('ui');
   };
   const showUI = () => {
+    pauseUIHidden = false;
     stage.classList.add('ui');
     clearTimeout(uiTimer);
     if (dv.paused) return;
@@ -7303,6 +8458,7 @@ function bindStage(v, opts) {
   });
   dv.addEventListener('pause', () => {
     pcPlay.innerHTML = IC_PLAY;
+    pauseUIHidden = false;   // 每次暂停先亮出控制条，想看干净的再单击画面收起
     stage.classList.add('paused', 'ui');
     clearTimeout(uiTimer);
   });
@@ -7327,7 +8483,7 @@ function bindStage(v, opts) {
     } catch (e) {}
   });
   stage.addEventListener('mousemove', wakeUI);
-  stage.addEventListener('mouseleave', () => { if (dv.paused) stage.classList.add('ui'); else stage.classList.remove('ui'); });
+  stage.addEventListener('mouseleave', () => { if (dv.paused) { if (!pauseUIHidden) stage.classList.add('ui'); } else stage.classList.remove('ui'); });
 
   const togglePlay = () => {
     if (!dv.src && !stageHls) return play();
@@ -7590,7 +8746,8 @@ function bindStage(v, opts) {
   }
   bindPlGrips(stage);        // 窗口式缩放：三个拖柄 + 记住上次的大小
   // 把「按第几档起播」交给调用方：从第一集播放 / 播完自动下一集都要用
-  return { play: (idx) => play(idx), el: stage, idx: () => playIdx };
+  return { play: (idx) => play(idx), el: stage, idx: () => playIdx,
+           enterFs: () => enterFs(), exitFs: () => exitFs() };
 }
 
 async function startPlayer(v) {
@@ -7719,7 +8876,7 @@ async function showCustomSite(url) {
     try {
       const list = await api('/api/site-list?url=' + encodeURIComponent(u));
       if (!list.length) { box.innerHTML = '<p class="cs-empty">这个地址没有列出任何内容，换个频道 / 用户 / 合集页试试。</p>'; return; }
-      box.innerHTML = '<div class="cs-grid">' + list.map(it => `
+      box.innerHTML = `<div class="cs-bulk"><button class="btn" id="csDlAllBtn">📥 全部下载（${list.length} 集）</button><span class="hint" id="csBulkTip"></span></div><div class="cs-grid">` + list.map(it => `
         <div class="cs-tile" data-url="${esc(it.url || '')}" data-title="${esc(it.title || '')}">
           <div class="cs-thumb">${it.thumbnail ? `<img loading="lazy" src="${esc(imgSrc(it.thumbnail))}">` : ''}<span class="cs-dur">${it.duration ? esc(fmtDur(it.duration)) : ''}</span></div>
           <div class="cs-title" title="${esc(it.title || '')}">${esc(it.title || '')}</div>
@@ -7729,11 +8886,33 @@ async function showCustomSite(url) {
         tile.querySelector('.b-play').onclick = () => openCustomVideo({ url: tile.dataset.url, title: tile.dataset.title }, url);
         tile.querySelector('.b-dl').onclick = async () => {
           try {
-            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, mode: 'ytdlp', referer: url }) });
+            const it = list.find(x => (x.url || '') === tile.dataset.url) || {};
+            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, mode: 'ytdlp', referer: url, author: it.album || it.uploader || '', album: it.album || '' }) });
             toast('已排进队列');
           } catch (e) { toast('下载失败：' + e.message); }
         };
       });
+      const allBtn = document.getElementById('csDlAllBtn'), tip = document.getElementById('csBulkTip');
+      allBtn.onclick = async () => {
+        allBtn.disabled = true;
+        let idx = 0, ok = 0, bad = 0;
+        const worker = async () => {
+          while (idx < list.length) {
+            const it = list[idx++];
+            try {
+              await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: url,
+                                      author: it.album || it.uploader || '', album: it.album || '' }) });
+              ok++;
+            } catch (e) { bad++; }
+            tip.textContent = `已排 ${ok + bad}/${list.length}${bad ? '（失败 ' + bad + '）' : ''}`;
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        allBtn.disabled = false;
+        tip.textContent = `完成：已排 ${ok} 集${bad ? '，失败 ' + bad : ''}`;
+        toast(`已排进队列 ${ok} 集${bad ? '，失败 ' + bad : ''}`);
+      };
     } catch (e) { box.innerHTML = '<p class="cs-err">列出失败：' + esc(e.message) + '</p>'; }
   };
   document.getElementById('csListBtn').onclick = run;
@@ -7873,7 +9052,7 @@ buildTopNav();
 function navDispatch(btn) {
   if (!btn) return;
   if (btn.dataset.csite) return;   // 自定义站按钮在 renderCustomNav 里自己绑了 onclick，委托别重复触发
-  const m = {home:showHome,search:()=>showSearch('', 1, []),account:showAccount,favorites:showFavorites,saves:showSaves,subscriptions:()=>showSubscriptions(1,'',null),playlists:showPlaylists,history:showHistory,downloads:showDownloads,linkdl:showLinkDl,sites:showSites};
+  const m = {home:showHome,search:()=>showSearch('', 1, [], '', '', { date: '', duration: '', stype: 'video' }),account:showAccount,favorites:showFavorites,saves:showSaves,subscriptions:()=>showSubscriptions(1,'',null),playlists:showPlaylists,history:showHistory,downloads:showDownloads,linkdl:showLinkDl,sites:showSites};
   const f = m[btn.dataset.nav];
   if (f) f();
 }
@@ -7882,7 +9061,7 @@ document.addEventListener('click', e => {
   if (b) navDispatch(b);
 });document.getElementById('accChip').onclick = () => showAccount();
 document.getElementById('loginBtn').onclick = () => showAccount();
-document.getElementById('searchBtn').onclick = () => showSearch(document.getElementById('globalSearch').value.trim(), 1, []);
+document.getElementById('searchBtn').onclick = () => showSearch(document.getElementById('globalSearch').value.trim(), 1, [], '', '', { date: '', duration: '', stype: 'video' });
 // 顶栏搜索框右边的一键清除叉：有内容才出现，点一下清空并把焦点交回输入框
 (() => {
   const gs = document.getElementById('globalSearch');
@@ -8015,7 +9194,7 @@ function setSideCollapsed(on) {
 })();
 // 顶栏敲 Enter 是一次全新的关键词搜索：上一个列表带的 genre / sort 必须清掉，
 // 否则「从首页查看更多进来 → 直接搜一个词」会带着 sort 和类型去搜，结果常常是 0 条。
-document.getElementById('globalSearch').addEventListener('keydown', e => { if (e.key === 'Enter') showSearch(e.target.value.trim(), 1, [], '', ''); });
+document.getElementById('globalSearch').addEventListener('keydown', e => { if (e.key === 'Enter') showSearch(e.target.value.trim(), 1, [], '', '', { date: '', duration: '', stype: 'video' }); });
 // ── 站内前进/后退 / 刷新当前页（不整页 reload）
 const navStack = [];
 const navFwd = [];
