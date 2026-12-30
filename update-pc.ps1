@@ -1,4 +1,4 @@
-# 覆盖式更新：只换程序文件（app.py / static / tools / README / 使用说明），
+# 覆盖式更新：只换程序文件（app.py / start.vbs / static / tools / README / 使用说明），
 # data\ 一个字节都不动 —— 下载、收藏、历史、清单、cookie、设置全留着。
 #
 # 用法：
@@ -110,7 +110,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $src 'app.py'))) {
 }
 
 # 4) 只认这些：程序本体 + 静态资源 + 工具 + 这个更新脚本自己。data\ / runtime\ / 任何 json 都不碰
-$allowFiles = @('app.py', 'README-PC.md', '使用说明.txt', 'update-pc.ps1', '更新PC版.cmd')
+$allowFiles = @('app.py', 'start.vbs', 'README-PC.md', '使用说明.txt', 'update-pc.ps1', '更新PC版.cmd')
 $allowDirs = @('static', 'tools')
 
 $ignored = @(Get-ChildItem -LiteralPath $src -Force |

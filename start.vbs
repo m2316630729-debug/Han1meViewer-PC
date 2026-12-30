@@ -9,5 +9,11 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 here = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = here
-cmd = """pyw.exe"" -3 """ & here & "\app.py"" --window --quiet"
+Dim bundledPy
+bundledPy = here & "\runtime\python\pythonw.exe"
+If fso.FileExists(bundledPy) Then
+    cmd = """" & bundledPy & """ """ & here & "\app.py"" --window --quiet"
+Else
+    cmd = """pyw.exe"" -3 """ & here & "\app.py"" --window --quiet"
+End If
 sh.Run cmd, 1, False
