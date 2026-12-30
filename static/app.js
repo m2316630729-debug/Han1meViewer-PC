@@ -10511,6 +10511,9 @@ function bindFsVal() {
 async function loadSettings() {
   const s = await api('/api/settings');
   state.settings = s;
+  // v498：侧栏直接显示当前版本号，方便一眼确认另一台电脑是不是已经更新到最新版
+  const brandSub = document.querySelector('.brand small');
+  if (brandSub && s.ver) brandSub.textContent = `PC 版 · 本地客户端 ${s.ver}`;
   const selEl = document.getElementById('baseSelect');
   selEl.innerHTML = s.bases.map(b => `<option value="${esc(b)}" ${b===s.base?'selected':''}>${esc(b)}</option>`).join('');
   // 直连镜像不带登录区：订阅/收藏/点赞这些要用主站

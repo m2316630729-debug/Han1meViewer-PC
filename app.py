@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v497"
+APP_VER = "v498"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -10630,6 +10630,7 @@ def _open_window(url: str, wait: bool = False) -> None:
         return
 
     import threading
+    _say(f"已打开 Edge 窗口：{url}（{edge}）")
 
     # v496：Edge 回退窗口的「住后台 + 红 H 图标」全靠本进程守着，先把状态记下来。
     _WIN["edge_url"] = url
@@ -10648,6 +10649,8 @@ def _open_window(url: str, wait: bool = False) -> None:
         _WIN["edge_tray_started"] = True
         threading.Thread(target=_edge_tray_loop, args=(url,), daemon=True,
                          name="edge-tray").start()
+        if not _WIN.get("edge_watch_started"):
+            threading.Thread(target=_edge_win_watch, daemon=True, name="edge-watch").start()
 
 
 def _quiet_log() -> None:
@@ -11118,6 +11121,7 @@ def _edge_tray_loop(url: str) -> None:
         _WIN["edge_tray_started"] = False
         return
     _WIN["edge_url"] = url
+    _say("Edge 回退模式：正在初始化系统托盘")
     try:
         import ctypes
         ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
@@ -11128,10 +11132,53 @@ def _edge_tray_loop(url: str) -> None:
         clr.AddReference("System.Windows.Forms")
         from System.Windows.Forms import Application
         _install_tray_icon(None)
+        _say("Edge 回退模式：系统托盘线程开始监听（点关闭后程序留在托盘后台）")
         Application.Run()
     except Exception as exc:
         _WIN["edge_tray_started"] = False
         _say(f"Edge 窗口模式的系统托盘初始化失败：{exc}")
+
+
+def _edge_win_watch() -> None:
+    """v498：盯住 Edge 回退窗口什么时候被关掉。
+
+    托盘图标本身由 `_edge_tray_loop` 挂在后台；但用户点 X 关掉 Edge 窗口时，
+    我们这边没有原生窗体的 closing 回调，既不会写日志也不会弹提示，看起来就像
+    「程序被关掉了」而且不知道托盘里还有。这里检测「从有窗口变成没窗口」，记一行
+    日志并弹一次气泡提示（图标可能在任务栏溢出区里，不提示容易被忽略）。
+    只负责提示，不关闭进程——后台服务和下载继续跑。
+    """
+    if _WIN.get("edge_watch_started"):
+        return
+    _WIN["edge_watch_started"] = True
+    while not _WIN.get("tray_exit"):
+        time.sleep(0.8)
+        try:
+            hwnd = _app_hwnd(_TRAY_TITLE)
+        except Exception:
+            hwnd = 0
+        if hwnd:
+            _WIN["edge_was_open"] = True
+            _WIN["hidden_in_tray"] = False
+            continue
+        if not _WIN.get("edge_was_open"):
+            continue
+        _WIN["edge_was_open"] = False
+        _WIN["hidden_in_tray"] = True
+        _say("Edge 窗口已关闭：程序留在系统托盘后台运行（点托盘图标恢复窗口）")
+        tray = _WIN.get("tray")
+        if tray is not None and not _WIN.get("edge_tip_shown"):
+            try:
+                from System.Windows.Forms import ToolTipIcon
+                tray.ShowBalloonTip(
+                    2600,
+                    "Han1meViewer 还在后台",
+                    "正在托盘里继续运行；点红 H 图标恢复窗口，右键可彻底退出。",
+                    ToolTipIcon.Info,
+                )
+                _WIN["edge_tip_shown"] = True
+            except Exception:
+                pass
 
 
 class _WinApi:
