@@ -4450,6 +4450,25 @@ async function openDlTagPop(x, btn, afterSave) {
   if (seq !== _dlTagSeq) return;
   const allTags = [];
   (lib.groups || []).forEach(g => (g.tags || []).forEach(t => { if (!allTags.some(a => a.value === t.value)) allTags.push(t); }));
+  // 官方标签库之外，下载视频自己带的第三方标签（作品名/角色名/作者自建标签等）也要能点选
+  const officialValues = new Set();
+  const officialLabels = new Set();
+  (lib.groups || []).forEach(g => (g.tags || []).forEach(t => {
+    officialValues.add(String(t.value));
+    officialLabels.add(String(t.label || t.value));
+  }));
+  const extraCount = new Map();
+  try {
+    const dl = await dlApiGet();
+    (dl.items || []).forEach(i => (i.tags || []).forEach(t => {
+      const v = String(t);
+      if (!officialValues.has(v) && !officialLabels.has(v)) extraCount.set(v, (extraCount.get(v) || 0) + 1);
+    }));
+  } catch (e) {}
+  if (seq !== _dlTagSeq) return;
+  const extraTags = [...extraCount.entries()]
+    .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+    .map(([value, n]) => ({ value, label: value, n }));
   let sel = (x.tags || []).slice();
   // 原来那份标签：记录里带快照就用快照，没有就去后端要（后端会顺手补存一份）
   let orig = Array.isArray(x.tags_orig) ? x.tags_orig.slice() : [];
@@ -4473,9 +4492,14 @@ async function openDlTagPop(x, btn, afterSave) {
   };
   const drawList = () => {
     const kw = (pop.querySelector('.dl-tagpop-search').value || '').trim().toLowerCase();
-    const shown = allTags.filter(t => !kw || (t.label || t.value).toLowerCase().includes(kw) || t.value.toLowerCase().includes(kw));
-    listEl.innerHTML = shown.length
-      ? shown.map(t => `<span class="dl-tagchip${sel.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`).join('')
+    const hit = t => !kw || String(t.label || t.value).toLowerCase().includes(kw) || String(t.value).toLowerCase().includes(kw);
+    const offic = allTags.filter(hit);
+    const extra = extraTags.filter(hit);
+    const chip = t => `<span class="dl-tagchip${sel.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`;
+    const parts = [];
+    if (offic.length) parts.push(`<div class="dl-tagpop-group">🏷 官方标签</div>${offic.map(chip).join('')}`);
+    if (extra.length) parts.push(`<div class="dl-tagpop-group">📺 非官方标签 <small>来自下载视频</small></div>${extra.map(chip).join('')}`);
+    listEl.innerHTML = parts.length ? parts.join('')
       : (kw ? '<span class="hint">没有匹配的标签，下面可以自己加一个</span>' : '<span class="hint">标签库为空，可直接在下面自定义</span>');
     listEl.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
       const v = el.dataset.v;
@@ -4539,26 +4563,34 @@ async function openDlTagPop(x, btn, afterSave) {
   paintAll();
   // 内容填完后再量尺寸定位（量早了高度偏小、弹框会溢出画面外）
   // 右键菜单点进来时原按钮已经被关掉，这时居中弹，别贴到左上角
-  const r = btn && btn.isConnected ? btn.getBoundingClientRect() : null;
-  const pw = pop.offsetWidth, ph = pop.offsetHeight;
-  const gap = 6, edge = 8;
-  let left, top;
-  if (r) {
-    // 横向：优先贴按钮左边，右边放不下就往左挪，最后夹回视口
-    left = r.left;
-    if (left + pw > window.innerWidth - edge) left = window.innerWidth - pw - edge;
-    left = Math.max(edge, Math.min(left, window.innerWidth - pw - edge));
-    // 纵向：下方空间够就放下面，不够就翻到按钮上方，再夹回视口
-    top = r.bottom + gap;
-    if (top + ph > window.innerHeight - edge && r.top - gap - ph >= edge) top = r.top - gap - ph;
-    top = Math.max(edge, Math.min(top, Math.max(edge, window.innerHeight - ph - edge)));
-  } else {
-    left = Math.max(edge, Math.round((window.innerWidth - pw) / 2));
-    top = Math.max(edge, Math.round((window.innerHeight - ph) / 2));
-  }
-  pop.style.left = left + 'px';
-  pop.style.top = top + 'px';
+  // 窗口缩小/最大化时也重新夹回视口，弹框不会停在旧位置跑出屏幕外
+  pop._anchor = btn && btn.isConnected ? btn : null;
+  pop._place = () => {
+    const r = pop._anchor && pop._anchor.isConnected ? pop._anchor.getBoundingClientRect() : null;
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    const gap = 6, edge = 8;
+    let left, top;
+    if (r) {
+      // 横向：优先贴按钮左边，右边放不下就往左挪，最后夹回视口
+      left = r.left;
+      if (left + pw > window.innerWidth - edge) left = window.innerWidth - pw - edge;
+      left = Math.max(edge, Math.min(left, window.innerWidth - pw - edge));
+      // 纵向：下方空间够就放下面，不够就翻到按钮上方，再夹回视口
+      top = r.bottom + gap;
+      if (top + ph > window.innerHeight - edge && r.top - gap - ph >= edge) top = r.top - gap - ph;
+      top = Math.max(edge, Math.min(top, Math.max(edge, window.innerHeight - ph - edge)));
+    } else {
+      left = Math.max(edge, Math.round((window.innerWidth - pw) / 2));
+      top = Math.max(edge, Math.round((window.innerHeight - ph) / 2));
+    }
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  };
+  pop._place();
 }
+window.addEventListener('resize', () => {
+  document.querySelectorAll('.dl-tagpop').forEach(p => { if (p._place) p._place(); });
+});
 document.addEventListener('click', (ev) => {
   const pops = [...document.querySelectorAll('.dl-tagpop')];
   if (pops.length && !pops.some(p => p.contains(ev.target)) && !ev.target.closest('.dl-tagbtn, .dl-tile-tagbtn, [data-act="tags"]')) closeDlTagPop();
@@ -4779,7 +4811,26 @@ async function renderTagCollPage(allItems, force) {
   const tcCollHit = (c, terms) => { const n = tcNorm((c && c.name) || ''); return terms.every(t => n.includes(t)); };
   const tcQTerms = tcTerms(state.tcCollQ || '');
   // 名字搜索在下方 bind 后用 applyCollFilter() 就地显隐，打字不会重拉接口/丢焦点
-  const collsShown = colls;
+  // 下方标签合集排序：默认按接口顺序，也可按视频数 / 总大小 / 名称排（方块与列表共用）
+  const TC_COLL_SORTS = [
+    ['default', '默认顺序'],
+    ['countDesc', '视频数 多→少'], ['countAsc', '视频数 少→多'],
+    ['sizeDesc', '总大小 大→小'], ['sizeAsc', '总大小 小→大'],
+    ['nameAsc', '名称 A→Z'], ['nameDesc', '名称 Z→A'],
+  ];
+  if (state.tcCollSort === undefined) {
+    try { state.tcCollSort = localStorage.getItem('tcCollSort') || 'default'; } catch (e) { state.tcCollSort = 'default'; }
+  }
+  if (!TC_COLL_SORTS.some(x => x[0] === state.tcCollSort)) state.tcCollSort = 'default';
+  const collsShown = (() => {
+    const m = state.tcCollSort;
+    if (m === 'default') return colls;
+    const d = m.endsWith('Desc') ? -1 : 1;
+    const cmp = m.startsWith('count') ? (a, b) => (a.items || []).length - (b.items || []).length
+      : m.startsWith('size') ? (a, b) => tcBytes(a) - tcBytes(b)
+      : (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    return [...colls].sort((a, b) => cmp(a, b) * d || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
+  })();
   const tcAllShut = colls.length > 0 && colls.every(c => state.tcCollShut.has(c.id));
   const tcItemGenre = (it) => String((it && it.genre) || '').trim() || '未分类';
   const tcInnerGenreCounts = new Map();
@@ -4814,6 +4865,10 @@ async function renderTagCollPage(allItems, force) {
           <button data-coll-view="tiles" class="${state.tcCollView === 'tiles' ? 'on' : ''}" title="一个合集一块方块，封面是里面第一个视频">▦ 方块</button>
           <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
         </div>
+        ${colls.length > 1 ? `<div class="dl-vswbox${state.tcCollSortOpen ? ' open' : ''}" id="tcCollSortBox">
+          <button class="dl-vs-toggle${state.tcCollSortOpen ? ' open' : ''}" id="tcCollSortToggle" title="按视频数、总大小或名称排这些标签合集"><span>排序</span><i class="dl-vs-cur">${esc(TC_COLL_SORTS.find(x => x[0] === state.tcCollSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
+          <div class="dl-vs-pop" id="tcCollSortPop" role="menu">${TC_COLL_SORTS.map(([v, label]) => `<button data-tcsort="${v}" class="${state.tcCollSort === v ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
+        </div>` : ''}
         ${collCollapseBtn}
       </div>`;
   // 合集名字搜索栏：外层只搜合集名；类型胶囊已经挪进合集详情里
@@ -4865,6 +4920,9 @@ async function renderTagCollPage(allItems, force) {
     if (!state.tcfSel) state.tcfSel = new Set();
     if (state.tcfPoolAll === undefined) state.tcfPoolAll = false;
     const sel = state.tcfSel;
+    // 只清理硬盘上已经不存在的视频；换标签、取消标签时之前勾的一律保留，方便跨标签凑合集
+    const livePaths = new Set(allItems.map(x => x.path));
+    [...sel].forEach(p => { if (!livePaths.has(p)) sel.delete(p); });
     // 同步 chip 选中态
     tcfPick.querySelectorAll('[data-ft]').forEach(el => el.classList.toggle('on', state.tcFilterTags.has(el.dataset.ft)));
     const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
@@ -4872,26 +4930,52 @@ async function renderTagCollPage(allItems, force) {
     const manual = state.tcfPoolAll === true;
     const pool = manual ? allItems : hits;
     const shown = pool.length > 300 ? pool.slice(0, 300) : pool;
+    const viewTiles = state.tcFilterView === 'tiles';
     tcfCount.textContent = manual
       ? `手工挑视频 · 全部下载 ${allItems.length} 个`
       : (wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签');
-    // 勾选只保留还在池子里的；标签一改，看不见的视频不会偷偷跟着进合集
-    const livePaths = new Set(pool.map(x => x.path));
-    [...sel].forEach(p => { if (!livePaths.has(p)) sel.delete(p); });
+    // 已勾选的视频固定显示在结果栏最上面，下面接着显示当前筛选出来的视频
+    const tagCollOf = new Map();        // path -> [标签合集名...]，只在视频确实进了手工合集时才有
+    (colls || []).forEach(cl => (cl.items || []).forEach(it => {
+      const a = tagCollOf.get(it.path) || [];
+      if (!a.includes(cl.name)) a.push(cl.name);
+      tagCollOf.set(it.path, a);
+    }));
+    const tileOf = x => {
+      const on = sel.has(x.path);
+      const multi = (tagCollOf.get(x.path) || []);
+      return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
+         <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
+         ${multi.length > 1 ? `<i class="tcf-multi" title="也在别的合集里：${esc(multi.join(' / '))}">🗂</i>` : ''}
+         <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
+         <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
+       </div>`;
+    };
+    const selItems = [...sel].map(p => allItems.find(x => x.path === p)).filter(Boolean);
+    const selHtml = selItems.length ? `<div class="tcf-selzone" id="tcfSelZone">
+      <div class="tcf-selhd"><b>✅ 已勾选 ${selItems.length} 个视频</b><span class="hint">跨标签保留 · 换标签继续勾，能把不同标签的视频合在一起</span><span class="tc-sp"></span><button class="mini" id="tcfSelZoneClear" title="清掉所有已勾选的视频">✕ 清空勾选</button></div>
+      ${viewTiles ? `<div class="tcf-tiles">${selItems.map(tileOf).join('')}</div>`
+        : `<div class="tcf-list">${selItems.map(x => tcfRowHtml(x, sel)).join('')}</div>`}
+    </div>` : '';
+    const bindSelClear = () => {
+      const b = document.getElementById('tcfSelZoneClear');
+      if (b) b.onclick = (ev) => { ev.stopPropagation(); sel.clear(); drawTcf(); };
+    };
     if (!wanted.length && !manual) {
-      tcfResults.classList.add('empty');
-      tcfResults.innerHTML = `<div class="tcf-empty-ico">🏷️</div>
+      tcfResults.classList.toggle('empty', !selItems.length);
+      tcfResults.innerHTML = selHtml + `<div class="tcf-empty-tip"><div class="tcf-empty-ico">🏷️</div>
         <div class="tcf-empty-tx">点右边的标签，可多选<br/>列出的视频会<b>同时含有</b>所有选中的标签</div>
-        <div class="tcf-manbar"><button class="mini on" id="tcfPoolAll" title="不按标签，直接把全部下载列出来，自由勾选想进合集的视频">＋ 手工挑视频</button></div>`;
+        <div class="tcf-manbar"><button class="mini on" id="tcfPoolAll" title="不按标签，直接把全部下载列出来，自由勾选想进合集的视频">＋ 手工挑视频</button></div></div>`;
       const pb0 = document.getElementById('tcfPoolAll');
       if (pb0) pb0.onclick = (ev) => { ev.stopPropagation(); state.tcfPoolAll = true; drawTcf(); };
+      bindSelClear();
       return;
     }
-    const viewTiles = state.tcFilterView === 'tiles';
-    tcfResults.classList.toggle('empty', !shown.length);
+    tcfResults.classList.toggle('empty', !shown.length && !selItems.length);
     if (!shown.length) {
-      tcfResults.innerHTML = `<div class="tcf-empty-ico">🔍</div>
-        <div class="tcf-empty-tx">${manual ? '下载库里还没有能挑的视频' : `没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看`}</div>`;
+      tcfResults.innerHTML = selHtml + `<div class="tcf-empty-tip"><div class="tcf-empty-ico">🔍</div>
+        <div class="tcf-empty-tx">${manual ? '下载库里还没有能挑的视频' : `没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看`}</div></div>`;
+      bindSelClear();
       return;
     }
     const selN = sel.size;
@@ -4909,12 +4993,6 @@ async function renderTagCollPage(allItems, force) {
       <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button></div>`;
     // 手工挑视频时按「这个视频本来属于哪个合集」分组 —— 用下载页那套 类型|||文件夹 当合集，
     // 不是手工建过的标签合集（那个可能是空的）。点合集名能整组勾上／取消
-    const tagCollOf = new Map();        // path -> [标签合集名...]，只在视频确实进了手工合集时才有
-    (colls || []).forEach(cl => (cl.items || []).forEach(it => {
-      const a = tagCollOf.get(it.path) || [];
-      if (!a.includes(cl.name)) a.push(cl.name);
-      tagCollOf.set(it.path, a);
-    }));
     let groups = null;
     if (manual) {
       const map = new Map();            // gkey -> items[]
@@ -4927,32 +5005,30 @@ async function renderTagCollPage(allItems, force) {
         .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
         .map(([k, items]) => ({ id: k, name: gGenre(k) + ' · ' + gFolder(k), genre: gGenre(k), folder: gFolder(k), items }));
     }
-    const tileOf = x => {
-      const on = sel.has(x.path);
-      const multi = (tagCollOf.get(x.path) || []);
-      return `<div class="tcf-tile${on ? ' sel' : ''}" data-file="${esc(x.path)}" title="${esc(x.title || x.name || '')}">
-         <button class="tcf-check${on ? ' on' : ''}" data-sel="${esc(x.path)}" title="${on ? '取消选中' : '选中这个视频'}">✓</button>
-         ${multi.length > 1 ? `<i class="tcf-multi" title="也在别的合集里：${esc(multi.join(' / '))}">🗂</i>` : ''}
-         <div class="tcf-thumb">${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" onerror="this.style.display='none'"/>` : '<i>🎬</i>'}</div>
-         <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
-       </div>`;
-    };
     const gbar = groups
       ? `<div class="tcf-gbar"><span class="hint">按它本来属于的 ${groups.length} 个合集分组：</span>${groups
           .map(g => `<button class="mini" data-csel="${esc(g.id)}" title="${esc(g.name)} · 把这个合集的 ${g.items.length} 个视频一起勾上／取消">🗂 ${esc(g.folder)} ${g.items.length}</button>`).join('')}</div>`
       : '';
+    // 已勾选的视频固定显示在上面红框区，下面只显示还没勾的，避免同一个视频出现两次
+    const rest = shown.filter(x => !sel.has(x.path));
+    const restEmpty = groups ? groups.every(g => g.items.every(x => sel.has(x.path))) : rest.length === 0;
+    const restHint = restEmpty ? `<div class="hint" style="margin:8px 0">筛选出来的视频已经全部勾上，都在上面了</div>` : '';
     const body = groups
-      ? gbar + groups.map(g => `<div class="tcf-gsec">
+      ? gbar + restHint + groups.map(g => {
+          const restItems = g.items.filter(x => !sel.has(x.path));
+          if (!restItems.length) return '';
+          return `<div class="tcf-gsec">
           <div class="tcf-ghd">${g.id
             ? `<button class="mini" data-csel="${esc(g.id)}" title="整组勾上／取消">🗂 ${esc(g.name)}</button>`
-            : `<span class="tcf-gnm">${esc(g.name)}</span>`}<span class="hint">${g.items.length} 个</span></div>
+            : `<span class="tcf-gnm">${esc(g.name)}</span>`}<span class="hint">${restItems.length} 个</span></div>
           ${viewTiles
-            ? `<div class="tcf-tiles">${g.items.map(tileOf).join('')}</div>`
-            : `<div class="tcf-list">${g.items.map(x => tcfRowHtml(x, sel)).join('')}</div>`}
-        </div>`).join('')
-      : (viewTiles
-        ? `<div class="tcf-tiles">${shown.map(tileOf).join('')}</div>`
-        : `<div class="tcf-list">${shown.map(x => tcfRowHtml(x, sel)).join('')}</div>`);
+            ? `<div class="tcf-tiles">${restItems.map(tileOf).join('')}</div>`
+            : `<div class="tcf-list">${restItems.map(x => tcfRowHtml(x, sel)).join('')}</div>`}
+        </div>`;
+        }).join('')
+      : restHint + (viewTiles
+        ? `<div class="tcf-tiles">${rest.map(tileOf).join('')}</div>`
+        : `<div class="tcf-list">${rest.map(x => tcfRowHtml(x, sel)).join('')}</div>`);
     const moreHint = pool.length > shown.length
       ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，用右边的标签缩一下范围</div>`
       : '';
@@ -4979,9 +5055,13 @@ async function renderTagCollPage(allItems, force) {
           <span class="hint" id="tcfMkTip">名字起好点「创建合集」</span></div>
       </div>` : '';
     // 重画会把节点全换掉，横向滚到哪、纵向滚到哪都得自己记住再还回去
+    const keepFocus = document.activeElement && document.activeElement.id && document.activeElement.id.startsWith('tcfMk')
+      ? document.activeElement.id : '';
     const keepGSL = (() => { const g = document.querySelector('.tcf-gbar'); return g ? g.scrollLeft : 0; })();
     const keepTop = tcfResults.scrollTop;
-    tcfResults.innerHTML = switcher + mkHtml + body + moreHint;
+    tcfResults.innerHTML = switcher + selHtml + mkHtml + body + moreHint;
+    bindSelClear();
+    if (keepFocus) { const el = document.getElementById(keepFocus); if (el) el.focus(); }
     if (keepGSL) { const g = document.querySelector('.tcf-gbar'); if (g) g.scrollLeft = keepGSL; }
     if (keepTop) tcfResults.scrollTop = keepTop;
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
@@ -4995,54 +5075,28 @@ async function renderTagCollPage(allItems, force) {
       const paths = g.items.map(x => x.path);
       const allOn = paths.every(p => sel.has(p));
       paths.forEach(p => { if (allOn) sel.delete(p); else sel.add(p); });
-      paintSel();
+      drawTcf();
     });
     const playable = shown.filter(x => x.exists);
-    // 勾选状态只改这一小块 DOM，不整页重画（不然滚动位置会跳回顶部）
-    const paintSel = () => {
-      tcfResults.querySelectorAll('[data-sel]').forEach(b => {
-        const on = sel.has(b.dataset.sel);
-        b.classList.toggle('on', on);
-        b.title = on ? '取消选中' : '选中这个视频';
-        const host = b.closest('.tcf-row, .tcf-tile');
-        if (host) host.classList.toggle('sel', on);
-      });
-      const num = document.getElementById('tcfSelNum');
-      if (num) num.textContent = String(sel.size);
-      const mk = document.getElementById('tcfSelMake'); if (mk) mk.disabled = !sel.size;
-      const nn = document.getElementById('tcfSelNone'); if (nn) nn.disabled = !sel.size;
-      // 建合集面板跟着勾选数一起变；勾没了就把它收起来（不然标题还挂着旧数量）
-      const box = document.getElementById('tcfMakeBox');
-      if (box) {
-        if (!sel.size) { state.tcfMkOpen = false; state.tcfMkName = ''; state.tcfMkTags = new Set(); drawTcf(); return; }
-        const hd = box.querySelector('.tcf-mk-hd b');
-        if (hd) hd.textContent = `＋ 用勾选的 ${sel.size} 个视频建合集`;
-        const tp = box.querySelector('#tcfMkTip');
-        const mp = state.tcfMkTags instanceof Set ? state.tcfMkTags : new Set();
-        if (tp) tp.textContent = mp.size
-          ? `勾选 ${sel.size} 个视频 + 绑定 ${mp.size} 个标签`
-          : `只按勾选 ${sel.size} 个视频建档（不绑标签）`;
-      }
-    };
     tcfResults.querySelectorAll('[data-sel]').forEach(b => {
       b.onclick = (ev) => {
         ev.stopPropagation(); ev.preventDefault();
         const p = b.dataset.sel;
         if (sel.has(p)) sel.delete(p); else sel.add(p);
-        paintSel();
+        drawTcf();
       };
       b.onmousedown = ev => ev.stopPropagation();
     });
     const bindMini = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
     bindMini('tcfPoolAll', (ev) => { ev.stopPropagation(); state.tcfPoolAll = !manual; drawTcf(); });
-    bindMini('tcfSelAll', (ev) => { ev.stopPropagation(); shown.forEach(x => sel.add(x.path)); paintSel(); });
+    bindMini('tcfSelAll', (ev) => { ev.stopPropagation(); shown.forEach(x => sel.add(x.path)); drawTcf(); });
     bindMini('tcfSelInv', (ev) => {
       ev.stopPropagation();
       const cur = new Set(sel);
       shown.forEach(x => { if (cur.has(x.path)) sel.delete(x.path); else sel.add(x.path); });
-      paintSel();
+      drawTcf();
     });
-    bindMini('tcfSelNone', (ev) => { ev.stopPropagation(); sel.clear(); paintSel(); });
+    bindMini('tcfSelNone', (ev) => { ev.stopPropagation(); sel.clear(); drawTcf(); });
     // 勾完之后直接建合集：勾中的视频强制进合集（pinned），标签默认拿它们身上的标签。
     // 打开/关掉只改 state，面板本身由上面那段模板画出来，重画不会把它冲掉
     bindMini('tcfSelMake', (ev) => {
@@ -5108,7 +5162,7 @@ async function renderTagCollPage(allItems, force) {
         if (ev.target.closest('.tcf-tagbtn')) return;
         const p = it.path;
         if (sel.has(p)) sel.delete(p); else sel.add(p);
-        paintSel();
+        drawTcf();
       };
       el.ondblclick = ev => ev.preventDefault();
       const tagBtn = el.querySelector('.tcf-tagbtn');
@@ -5268,6 +5322,33 @@ async function renderTagCollPage(allItems, force) {
     await renderTagCollPage(allItems, 'local');
     view.scrollTop = y;
   };
+  const sortBox = document.getElementById('tcCollSortBox');
+  const sortToggle = document.getElementById('tcCollSortToggle');
+  if (sortToggle && sortBox) {
+    sortToggle.onclick = (ev) => {
+      ev.stopPropagation();
+      state.tcCollSortOpen = !state.tcCollSortOpen;
+      sortBox.classList.toggle('open', state.tcCollSortOpen);
+      sortToggle.classList.toggle('open', state.tcCollSortOpen);
+      if (state.tcCollSortOpen) {
+        const closer = (e) => {
+          if (sortBox.contains(e.target)) return;
+          state.tcCollSortOpen = false;
+          sortBox.classList.remove('open');
+          sortToggle.classList.remove('open');
+          document.removeEventListener('mousedown', closer, true);
+        };
+        document.addEventListener('mousedown', closer, true);
+      }
+    };
+    sortBox.querySelectorAll('[data-tcsort]').forEach(b => b.onclick = async (ev) => {
+      ev.stopPropagation();
+      state.tcCollSort = b.dataset.tcsort;
+      state.tcCollSortOpen = false;
+      try { localStorage.setItem('tcCollSort', state.tcCollSort); } catch (e) {}
+      await refreshKeep();
+    });
+  }
   const collOf = (id) => colls.find(c => c.id === id);
   // 合集名搜索：只隐藏不匹配的卡片，不重拉接口，边打边筛不掉输入焦点
   const applyCollFilter = () => {

@@ -4148,6 +4148,9 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 }
 .dl-tagpop-list { flex: 1; overflow: auto; display: flex; flex-wrap: wrap; gap: 6px;
   align-content: flex-start; min-height: 100px; max-height: 200px; padding: 4px 0; }
+.dl-tagpop-group { flex: 0 0 100%; font-size: 11px; color: var(--muted, #999);
+  margin: 6px 0 0; padding-bottom: 2px; border-bottom: 1px solid rgba(128,128,128,.25); }
+.dl-tagpop-group small { opacity: .7; font-weight: 400; }
 .dl-tagchip { display: inline-block; padding: 3px 9px; border-radius: 12px; cursor: pointer;
   border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.1); font-size: 12px;
   white-space: nowrap; flex-shrink: 0; line-height: 1.5; }
@@ -4286,6 +4289,15 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
 .tcf-results.empty .tcf-empty-tx { line-height: 2.1; font-size: 18px; opacity: .9; }
 .tcf-results.empty .tcf-empty-tx b { color: #6cf; font-weight: 600; }
+.tcf-selzone { border: 1px solid rgba(108,204,255,.45); background: rgba(42,108,255,.08);
+  border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
+.tcf-selhd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+.tcf-selhd b { color: #6cf; }
+.tcf-selhd .hint { color: var(--muted, #999); }
+.tcf-selhd .mini { padding: 2px 7px; font-size: 11px; white-space: nowrap; }
+.tcf-empty-tip { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; text-align: center; padding: 18px 10px; }
+.tcf-results.empty .tcf-empty-tip { padding: 0; }
 .tcf-playall { margin-left: auto; background: #2a6cff !important; color: #fff !important; border-color: #2a6cff !important; }
 .tc-picks { display: grid; }
 .tc-editbox .tc-picks { margin: 8px 0; }
