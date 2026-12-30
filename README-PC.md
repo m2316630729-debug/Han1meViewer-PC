@@ -54,9 +54,9 @@ py -3 app.py --window
 
 ## 依赖
 
-Python 3.10+，已安装：fastapi、uvicorn、beautifulsoup4、lxml、Pillow、**pywebview（桌面窗口）**，以及系统自带的 `curl.exe`（抓取全部走它，见下文「为什么要用 curl」）。hls.js 已随项目放在 `static/hls.min.js`，无需联网加载。
+便携包自带完整的 Python 3.12 运行时和全部 Python 依赖（fastapi、uvicorn、beautifulsoup4、lxml、Pillow、pywebview 等），目标电脑**不需要安装 Python**。系统层面只用到：Windows 10/11 64 位；`curl.exe`（Windows 10 1803+ 自带；**没有也能用**，v494 起自动改用内置的 httpx 联网，只是下载首帧略慢）；Edge（Win10/11 自带）；WebView2 Runtime（一般随 Edge 自带，没有则自动回退 Edge `--app=` 窗口，再没有则用系统默认浏览器打开）。hls.js 已随项目放在 `static/hls.min.js`，无需联网加载；ffmpeg 也只用于转码/合并可选场景，普通 MP4 下载与播放不依赖它。
 
-原生窗口还要求机器上有 **Microsoft Edge WebView2 Runtime**（Win10/11 基本都随 Edge 自带；本机版本 158.0.4370.61）。`pywebview` 在 Windows 上通过 `pythonnet` + .NET WinForms 承载 WebView2，windows 平台无需额外装包。若某台机器确实没有 WebView2 运行时，`app.py` 会自动回退到旧的「Edge `--app=` 外部窗口」方案，功能不受影响。
+原生窗口还要求机器上有 **Microsoft Edge WebView2 Runtime**（Win10/11 基本都随 Edge 自带；本机版本 158.0.4370.61）。`pywebview` 在 Windows 上通过 `pythonnet` + .NET WinForms 承载 WebView2，windows 平台无需额外装包。若某台机器确实没有 WebView2 运行时，`app.py` 会自动回退到「Edge `--app=` 外部窗口」方案（Edge 不在默认目录也会去 Program Files / LOCALAPPDATA 找），Edge 也找不到就用系统默认浏览器打开，功能不受影响。便携包默认站点不锁定：某个镜像连不上时会自动换到其它可用镜像。
 
 ## 功能
 
@@ -1630,6 +1630,7 @@ curl 风格的 `-A/-H/-r/-o` 参数，由一个开关决定怎么执行。
 - **非 Windows 强制 httpx**：没有 `curl.exe` 就该走 Python 原生的网络库，
   `httpx.Client(follow_redirects=True)` 解析 curl 参数后发请求，分段并发、断点续传、
   302 跟随、`Range`、cookie 都还在。
+- **v494 兜底**：Windows 启动时先探测 `curl.exe`，没找到就自动改用 httpx 并在 `data\app.log` 记一行；宿主端口 8788 被别的程序占用时自动换下一个空闲端口启动，不再静默退出。原本只测 `C:\Program Files (x86)` 的 Edge 路径也扩展成多路径探测。
 - **想试**：Windows 上设 `HAN1ME_USE_HTTPX=1` 走 httpx 链路；反过来没有 `curl.exe`
   的平台无需设置，自动就是 httpx。
 

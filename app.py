@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v493"
+APP_VER = "v494"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -537,7 +537,11 @@ _NO_WIN = 0x08000000 if os.name == "nt" else 0
 # Windows 上 curl.exe 现成、视频首帧比 httpx 快一倍（实测 2.4s vs 5s），所以默认仍走 curl；
 # 非 Windows（安卓等）没有 curl.exe，强制 httpx —— 这正是跨平台要的那条路。
 # 想在 Windows 上试 httpx 链路可设 HAN1ME_USE_HTTPX=1。
-_USE_HTTPX = (os.name != "nt" or
+# v494：别的电脑可能是精简版/老版 Win10，系统里根本没有 curl.exe（Win10 1803 才自带）。
+# 以前这里只看系统名，Windows 一律走 curl，缺了它所有抓取都 FileNotFoundError，
+# 界面就「一直正常不了」。现在先找 curl.exe，找不到自动降到自带的 httpx。
+_CURL_EXE = (shutil.which("curl.exe") or shutil.which("curl")) if os.name == "nt" else None
+_USE_HTTPX = (os.name != "nt" or not _CURL_EXE or
               os.environ.get("HAN1ME_USE_HTTPX", "").strip().lower() in ("1", "true", "yes", "on"))
 
 # curl 的 -w 变量在 httpx 里没有对应的细分计时，统一用总耗时近似。
@@ -731,7 +735,7 @@ def _httpx_request(args: list[str], timeout: int, job: Optional[_HttpJob] = None
 
 
 def _curl_native(args: list[str], timeout: int = 200) -> subprocess.CompletedProcess:
-    return subprocess.run(["curl.exe", "-sSL", "--compressed", "--connect-timeout", "8", "--max-time", str(timeout)] + args,
+    return subprocess.run([_CURL_EXE or "curl.exe", "-sSL", "--compressed", "--connect-timeout", "8", "--max-time", str(timeout)] + args,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 30,
                           creationflags=_NO_WIN)
 
@@ -746,7 +750,7 @@ def _curl(args: list[str], timeout: int = 200) -> subprocess.CompletedProcess:
 def _curl_k(args: list[str], timeout: int = 200, key: str = "") -> subprocess.CompletedProcess:
     """和 _curl 一样，但把句柄登记到 key 上，暂停 / 取消时能从外面掐掉。"""
     if not _USE_HTTPX:
-        proc = subprocess.Popen(["curl.exe", "-sSL", "--compressed", "--max-time", str(timeout)] + args,
+        proc = subprocess.Popen([_CURL_EXE or "curl.exe", "-sSL", "--compressed", "--max-time", str(timeout)] + args,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=_NO_WIN)
         if key:
@@ -883,7 +887,7 @@ def _spawn_curl_stream(args: list[str], timeout: int = 200):
     """起一条可流式读取的请求。curl 模式返回真 Popen，httpx 模式返回替身。"""
     if _USE_HTTPX:
         return _HttpStreamProc(args, timeout)
-    return subprocess.Popen(["curl.exe"] + args,
+    return subprocess.Popen([_CURL_EXE or "curl.exe"] + args,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=_NO_WIN)
 
@@ -10538,6 +10542,27 @@ def _settle_window(seconds: float = 16.0) -> None:
             return
 
 
+def _find_edge_exe() -> Optional[Path]:
+    """找 Microsoft Edge 的可执行文件：x86 / x64 / 当前用户安装都认（v494）。"""
+    cands: list[Path] = []
+    for envk, sub in (("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+                      ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+                      ("LOCALAPPDATA", r"Microsoft\Edge\Application\msedge.exe")):
+        v = os.environ.get(envk)
+        if v:
+            cands.append(Path(v) / sub)
+    cands += [Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+              Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe")]
+    for c in cands:
+        try:
+            if c.is_file():
+                return c
+        except OSError:
+            pass
+    w = shutil.which("msedge.exe") or shutil.which("msedge")
+    return Path(w) if w else None
+
+
 def _open_window(url: str, wait: bool = False) -> None:
     # 窗口已经开着就只把它叫出来，别再开第二个（不动用户自己调过的尺寸）
     if _focus_app_window():
@@ -10550,8 +10575,8 @@ def _open_window(url: str, wait: bool = False) -> None:
                 break
         if alive:
             return
-    edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-    if edge.exists():
+    edge = _find_edge_exe()
+    if edge:
         # wscript 用 SW_HIDE 拉起本进程，这个 STARTUPINFO 会一路继承给 Edge，
         # 结果是应用窗口一出生就是最小化的。显式要求正常显示。
         si = None
@@ -11352,6 +11377,8 @@ def main() -> None:
     quiet = "--quiet" in sys.argv or "--no-browser" in sys.argv
     _quiet_log()
     _say(f"启动检查 pid={os.getpid()} port={port} argv={' '.join(sys.argv[1:])}")
+    if os.name == "nt" and not _CURL_EXE:
+        _say("系统里没找到 curl.exe，网络请求自动改用内置 httpx（功能照常，下载首帧可能略慢）")
     # 以前同一部片被排进队列两次，会留下一模一样的两张卡：开窗前先清一遍
     try:
         _dup_gone = _dedupe_downloads()
@@ -11383,8 +11410,17 @@ def main() -> None:
             win_url = f"http://localhost:{port}/"
             _say(f"用户选择多开，换到端口 {port}")
         else:
-            _say(f"端口 {port} 被别的程序占着，换个端口：set HAN1ME_PC_PORT=8790")
-            return
+            # v494：以前这里直接 return，进程退出码还是 0，start.vbs 一声不吭，
+            # 用户双击就是「没反应/一直正常不了」。现在自动往上找一个空闲端口继续开。
+            free = _pick_free_port(port + 1)
+            if free is None:
+                _say(f"端口 {port} 被别的程序占着，往上找 40 个端口也都被占，无法启动")
+                _msg_box(f"端口 {port} 被别的程序占着，往上的 40 个端口也都被占着，这次没法启动。\n请关掉占用端口的程序后再试。")
+                return
+            _say(f"端口 {port} 被别的程序占着，自动换到端口 {free}")
+            port = free
+            url = f"http://127.0.0.1:{port}/"
+            win_url = f"http://localhost:{port}/"
 
     _say(f"已启动：{url}")
     try:
