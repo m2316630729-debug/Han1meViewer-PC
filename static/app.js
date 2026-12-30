@@ -5594,6 +5594,84 @@ async function renderTagCollPage(allItems, force) {
     });
   }
   const collOf = (id) => colls.find(c => c.id === id);
+  // v491：标签合集自己的右键菜单（方块 / 列表抬头 / 合集详情都能用），
+  // 操作对象是这个合集；别再弹浏览器那套「将图像另存为」图片菜单。
+  const showTcCollCtx = (host, ev) => {
+    closeDlCtx();
+    const id = host.dataset.collOpen || host.dataset.collId || '';
+    const c = collOf(id);
+    if (!c) return;
+    const inDetail = host.classList.contains('tc-detail');
+    const q = (openColl && openColl.id === c.id) ? tcPlayable(c, innerItems) : tcPlayable(c);
+    const curInner = innerViewOf(c.id);
+    const rows = [];
+    if (!inDetail) rows.push(['open', '↗ 打开合集', '点开看这个合集里的视频']);
+    rows.push(['play', '▶ 播放全部', q.length ? '从这个合集的第一条开始连着播' : '这个合集里还没有能播的视频', !q.length, false]);
+    rows.push(['iview', curInner === 'list' ? '▦ 合集内改用方块显示' : '≡ 合集内改用列表显示', '只改这个合集里视频的排法', false, false]);
+    rows.push(['edit', '✎ 改名 / 重选标签', '给这个合集改名、重选绑定的标签', false, false]);
+    rows.push(['copy', '🔗 复制合集名', '只复制名字，不动任何文件', false, false]);
+    rows.push(['del', '🗑 删除合集', '只删合集记录，视频文件一个都不动', false, true]);
+    const box = document.createElement('div');
+    box.className = 'dl-ctx card-ctx';
+    box.setAttribute('role', 'menu');
+    box.innerHTML = `<div class="ctx-head">🗂 ${esc(c.name)} · ${(c.items || []).length} 个</div>` + rows.map(([act, text, tip, off, danger]) =>
+      `<button class="dl-ctx-i${danger ? ' danger' : ''}" data-act="${act}" role="menuitem"${off ? ' disabled' : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</button>`
+    ).join('');
+    document.body.appendChild(box);
+    dlCtxEl = box;
+    const r = box.getBoundingClientRect();
+    let x = ev.clientX, y = ev.clientY;
+    x = Math.max(6, Math.min(x, window.innerWidth - 6 - r.width));
+    y = Math.max(6, Math.min(y, window.innerHeight - 6 - r.height));
+    box.style.left = Math.round(x) + 'px';
+    box.style.top = Math.round(y) + 'px';
+    box.querySelectorAll('[data-act]').forEach(btn => {
+      btn.onclick = async e => {
+        e.stopPropagation();
+        const act = btn.dataset.act;
+        if (act === 'del') {
+          const ok = await askConfirm({
+            title: `删除合集「${c.name}」？`,
+            body: '只会删掉这个合集（视频文件一个字节都不动）。',
+            okText: '删合集', cancelText: '先留着', danger: true, anchor: btn,
+          });
+          closeDlCtx();
+          if (!ok) return;
+          try {
+            await api('/api/tag-colls/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+            toast('合集已删');
+            if (state.tcCollOpen === id) { state.tcCollOpen = ''; state.tcCollGenre = ''; }
+            await refresh();
+          } catch (err) {
+            toast('删除失败：' + err.message, 5000);
+          }
+          return;
+        }
+        closeDlCtx();
+        if (act === 'open') {
+          const b = host.matches('[data-coll-open]') ? host : host.querySelector('[data-coll-open]');
+          if (b) b.click();
+        } else if (act === 'play') {
+          if (!q.length) { toast('这个合集里还没有能播的视频'); return; }
+          if (typeof playLocal === 'function') playLocal(q[0], { queue: q, index: 0, keepOrder: true, autoplay: true });
+        } else if (act === 'iview') {
+          state.tcCollInner[c.id] = curInner === 'list' ? 'tiles' : 'list';
+          saveCollInner();
+          refreshKeep();
+        } else if (act === 'edit') {
+          const b = host.querySelector('[data-coll-edit]');
+          if (b) b.click();
+        } else if (act === 'copy') {
+          copyText(c.name, '已复制：' + c.name);
+        }
+      };
+    });
+    document.addEventListener('mousedown', dlCtxOutside, true);
+    document.addEventListener('keydown', dlCtxKey, true);
+    document.addEventListener('scroll', closeDlCtx, true);
+    window.addEventListener('blur', closeDlCtx);
+    window.addEventListener('resize', closeDlCtx);
+  };
   // 合集名搜索：只隐藏不匹配的卡片，不重拉接口，边打边筛不掉输入焦点
   const applyCollFilter = () => {
     const terms = tcTerms(state.tcCollQ || '');
@@ -5754,6 +5832,16 @@ async function renderTagCollPage(allItems, force) {
     }
     try { await api('/api/tag-colls/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); toast('合集已删'); if (state.tcCollOpen === id) { state.tcCollOpen = ''; state.tcCollGenre = ''; } refresh(); }
     catch (e) { toast('删除失败：' + e.message, 5000); }
+  });
+  // 标签合集方块 / 列表抬头 / 合集详情：右键一律弹合集操作菜单。
+  // 合集里具体某个视频的卡片（.dl-card/.dl-row）保持它们自己原来的行为，不被合集菜单抢走。
+  view.querySelectorAll('.tc-list .tc-tile[data-coll-open], .tc-list .tc-group-card[data-coll-id], .tc-list .tc-detail[data-coll-id]').forEach(host => {
+    host.oncontextmenu = ev => {
+      if (ev.target.closest('.dl-card, .dl-row, .dlq-row')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      showTcCollCtx(host, ev);
+    };
   });
   // 视频卡片（重画时用的就是下载页那两张）：操作条跟下载页同一套分发，外加「✕ 移出」
   const itemByPath = new Map();
