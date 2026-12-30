@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v499"
+APP_VER = "v500"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -10692,6 +10692,35 @@ _ICON_LOCK = threading.Lock()
 _TRAY_TITLE = "Han1meViewer PC"
 
 
+def _tray_ready() -> bool:
+    """托盘是否已经挂好：WinForms 或纯 Win32 任一种都算。"""
+    return _WIN.get("tray") is not None or _WIN.get("w32_tray") is not None
+
+
+def _start_native_w32_tray(win: Any) -> None:
+    """v500：原生 WebView2 也优先用纯 Win32 托盘，装不上再退回 WinForms。
+
+    以前只有 Edge 回退用了 Win32 托盘，原生窗口还依赖 pythonnet/WinForms；别的电脑
+    CLR/WinForms 一旦初始化失败，界面正常但关窗后没有托盘图标，看起来就是「不能
+    常驻后台」。这里跟 Edge 模式统一成同一套 Win32 托盘实现。
+    """
+    if _WIN.get("w32_tray_loop_started"):
+        return
+    _WIN["w32_tray_loop_started"] = True
+
+    def run() -> None:
+        ok = False
+        try:
+            ok = _win32_tray_loop("", native=True)
+        except Exception as exc:
+            _say(f"Win32 托盘启动失败（原生窗口），改用 WinForms 托盘：{exc}")
+        if not ok:
+            _say("Win32 托盘不可用（原生窗口），改用 WinForms 托盘")
+            _schedule_tray_icon(win)
+
+    threading.Thread(target=run, daemon=True, name="w32-tray").start()
+
+
 def _webview2_runtime_ok() -> bool:
     """系统有没有 WebView2 Evergreen Runtime（便携包只带 Loader，不带运行时）。"""
     if os.environ.get("HAN1ME_PC_FORCE_EDGE", "").strip() == "1":
@@ -10940,6 +10969,12 @@ def _tray_hide_to_tray(win: Any = None) -> bool:
                 _WIN["tray_tip_shown"] = True
             except Exception:
                 pass
+        elif _WIN.get("w32_tray") is not None:
+            if _win32_tray_balloon(
+                "Han1meViewer 还在后台",
+                "点托盘里的红 H 图标恢复窗口；右键托盘图标可彻底退出。",
+            ):
+                _WIN["tray_tip_shown"] = True
     return True
 
 
@@ -10963,8 +10998,8 @@ def _install_tray_icon(win: Any) -> bool:
 
     win=None 表示 Edge 回退窗口模式：没有 pywebview 窗口对象，恢复/退出走独立函数。
     """
-    if os.name != "nt" or _WIN.get("tray") is not None:
-        return _WIN.get("tray") is not None
+    if os.name != "nt" or _tray_ready():
+        return _tray_ready()
     ico_path = STATIC_DIR / "icon-h.ico"
     if not ico_path.exists():
         _say("系统托盘未建立：找不到 static/icon-h.ico")
@@ -11050,7 +11085,7 @@ def _schedule_tray_icon(win: Any, attempt: int = 0) -> None:
     v496：别的电脑上 shown 回调偶尔比原生窗体就绪早一步（拿不到 form），以前直接 return，
     托盘从此没有，关窗就真退出了。现在拿不到或安装失败都隔 0.5 秒重试，最多约 12 秒。
     """
-    if _WIN.get("tray") is not None:
+    if _tray_ready():
         return
     form = getattr(win, "native", None)
     if form is None:
@@ -11143,7 +11178,7 @@ def _promote_tray_icon_once() -> bool:
                                   winreg.KEY_READ | winreg.KEY_SET_VALUE)
         except OSError:
             return False
-        matched = False
+        found_ours = False
         changed = False
         with root:
             i = 0
@@ -11165,9 +11200,12 @@ def _promote_tray_icon_once() -> bool:
                             exe = str(winreg.QueryValueEx(k, "ExecutablePath")[0] or "")
                         except OSError:
                             pass
+                        exe = exe.strip().strip('"')
                         same_exe = bool(exe) and os.path.normcase(os.path.abspath(exe)) == exe_norm
-                        if tip == _TRAY_TITLE or same_exe:
-                            matched = True
+                        ours = tip == _TRAY_TITLE or (same_exe and not tip)
+                        if ours or same_exe:
+                            if ours:
+                                found_ours = True
                             try:
                                 promoted = int(winreg.QueryValueEx(k, "IsPromoted")[0] or 0)
                             except OSError:
@@ -11185,7 +11223,7 @@ def _promote_tray_icon_once() -> bool:
                     0xFFFF, 0x001A, 0, ctypes.c_wchar_p("TraySettings"), 0x0002, 500, None)
             except Exception:
                 pass
-        return matched
+        return found_ours
     except Exception:
         return False
 
@@ -11193,7 +11231,8 @@ def _promote_tray_icon_once() -> bool:
 def _promote_tray_icon_async() -> None:
     """Explorer 新建托盘设置项可能晚半拍：后台重试几秒，找到就把图标设为常显。"""
     def run() -> None:
-        for _ in range(14):
+        # v500：Explorer 在慢电脑上写入托盘设置项可能晚十几秒；等满 60 秒。
+        for _ in range(120):
             if _promote_tray_icon_once():
                 return
             time.sleep(0.5)
@@ -11224,12 +11263,13 @@ def _win32_tray_balloon(title: str, msg: str) -> bool:
         return False
 
 
-def _win32_tray_loop(url: str) -> bool:
-    """v499：纯 Win32 的 Shell_NotifyIconW 托盘（不依赖 pythonnet / .NET）。
+def _win32_tray_loop(url: str, native: bool = False) -> bool:
+    """v499/v500：纯 Win32 的 Shell_NotifyIconW 托盘（不依赖 pythonnet / .NET）。
 
     别的电脑上 WinForms 托盘偶发初始化失败（CLR/WinForms 环境差异），关窗后就没有
     托盘图标。这里用系统 API 自己建隐藏窗口 + 消息循环 + 气泡，只依赖 windows 自带的
     user32/shell32，成功返回 True 并一直运行到托盘「退出」；失败返回 False 交给旧方案。
+    v500：原生 WebView2 窗口和 Edge 回退窗口共用这一套。
     """
     import ctypes
     from ctypes import wintypes
@@ -11280,9 +11320,22 @@ def _win32_tray_loop(url: str) -> bool:
             ("hIconSm", ctypes.c_void_p),
         ]
 
+    # 64 位下必须显式声明参数/返回类型：ctypes 默认按 32 位 int 处理未声明的参数，
+    # 模块句柄、窗口句柄这类指针会被截断，在本机能跑、换台电脑就创建窗口失败。
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = ctypes.c_void_p
     user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.DefWindowProcW.restype = LRESULT
+    user32.RegisterClassExW.argtypes = [ctypes.c_void_p]
+    user32.RegisterClassExW.restype = ctypes.c_ushort
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
     user32.CreateWindowExW.restype = wintypes.HWND
+    user32.LoadImageW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, wintypes.UINT,
+                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
     user32.LoadImageW.restype = ctypes.c_void_p
     user32.GetMessageW.restype = ctypes.c_int
     user32.GetMessageW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT]
@@ -11298,6 +11351,8 @@ def _win32_tray_loop(url: str) -> bool:
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.RegisterWindowMessageW.restype = wintypes.UINT
+    user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+    user32.GetCursorPos.argtypes = [ctypes.c_void_p]
     shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
@@ -11325,7 +11380,14 @@ def _win32_tray_loop(url: str) -> bool:
         if cmd == 1:
             threading.Thread(target=lambda: _tray_show_window(None), daemon=True).start()
         elif cmd == 2:
-            _tray_exit_edge_app()
+            if native:
+                win = _WIN.get("win")
+                if win is not None:
+                    threading.Thread(target=lambda: _tray_exit_app(win), daemon=True).start()
+                else:
+                    _tray_exit_edge_app()
+            else:
+                _tray_exit_edge_app()
 
     taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
     state = {"hwnd": 0, "nid": None}
@@ -11342,6 +11404,7 @@ def _win32_tray_loop(url: str) -> bool:
                 # 资源管理器重启后要把图标重新加回去
                 if state["nid"] is not None:
                     shell32.Shell_NotifyIconW(0, ctypes.byref(state["nid"]))
+                    _promote_tray_icon_async()
         except Exception as exc:
             try:
                 _say(f"Win32 托盘回调失败：{exc}")
@@ -11500,6 +11563,9 @@ def _run_native_window(url: str, port: int) -> None:
     import threading
 
     import webview
+    if _WIN.get("w32_tray") is None:
+        # 重试原生窗口时，上一次的 Win32 托盘线程可能已经退出，允许重新挂一次
+        _WIN["w32_tray_loop_started"] = False
 
     # WebView2 的 UserDataFolder 同一份缓存目录只允许一个进程占用：换端口调试时要走独立目录，
     # 否则后来那个实例会报 (0x8007139F) 组或资源的状态不是执行请求操作的正确状态。
@@ -11566,7 +11632,8 @@ def _run_native_window(url: str, port: int) -> None:
         if not _WIN.get("icon_keeper_started"):
             threading.Thread(target=_icon_keeper_loop, daemon=True, name="icon-keeper").start()
         _focus_app_window("Han1meViewer PC")
-        _schedule_tray_icon(win)
+        # v500：原生窗口也先走纯 Win32 托盘（不依赖 CLR/WinForms），失败时该函数内部再退回 WinForms
+        _start_native_w32_tray(win)
 
     def _on_closing() -> Any:
         # 点标题栏 X / Alt+F4：只收进托盘，程序、服务和后台下载全部继续。
@@ -11574,9 +11641,12 @@ def _run_native_window(url: str, port: int) -> None:
         # v496：以前要求托盘图标已经装好才肯隐藏，托盘还没就绪（另一台电脑上 shown 早于
         # 窗体就绪）时点 X 就直接退出了；现在只要不是「从托盘退出」就先藏起来，并补装托盘。
         if not _WIN.get("tray_exit"):
-            if _WIN.get("tray") is None:
-                _say("关闭时托盘图标还没就绪：先把窗口收进后台，并继续重试托盘")
-                _schedule_tray_icon(win)
+            if not _tray_ready():
+                if _WIN.get("w32_tray_loop_started"):
+                    _say("关闭时托盘图标还在初始化：先把窗口收进后台，Win32 托盘就绪后图标会出现")
+                else:
+                    _say("关闭时托盘图标还没就绪：先把窗口收进后台，并继续重试托盘")
+                    _schedule_tray_icon(win)
             # v496：WebView2 还在初始化时直接 hide 会把初始化中止（E_ABORT），pywebview 随即
             # 关窗退出，表现就是「刚打开就点 X，程序没了」。先记下关窗意图，等页面 loaded 再收。
             if not _WIN.get("webview_ready"):
