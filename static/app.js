@@ -5036,6 +5036,7 @@ async function renderTagCollPage(allItems, force) {
     // 结果栏里可以自由勾选想要的视频（全选/清空/点一下切换都行），勾中的能直接建成合集
     if (!state.tcfSel) state.tcfSel = new Set();
     if (state.tcfPoolAll === undefined) state.tcfPoolAll = false;
+    if (state.tcfManQ === undefined) state.tcfManQ = '';
     const sel = state.tcfSel;
     // 只清理硬盘上已经不存在的视频；换标签、取消标签时之前勾的一律保留，方便跨标签凑合集
     const livePaths = new Set(allItems.map(x => x.path));
@@ -5045,12 +5046,21 @@ async function renderTagCollPage(allItems, force) {
     const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
     // 「＋ 手工挑视频」：一个标签都不选也能把全部下载列出来勾，建的就是纯手选合集
     const manual = state.tcfPoolAll === true;
+    const manQ = manual ? String(state.tcfManQ || '').trim() : '';
+    // v490：手工挑视频池按标题/文件名/作者/番号/类型/文件夹/标签搜索，空格分隔多个词全部命中
+    const manHay = x => {
+      const tags = Array.isArray(x.tags) ? x.tags : [];
+      return [x.title, x.name, x.code, x.author, x.genre, x.folder, ...tags, ...tags.map(t => _tagLabel(t))]
+        .filter(Boolean).join(' ').toLowerCase();
+    };
+    const qWords = manQ ? manQ.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    const manPool = qWords.length ? allItems.filter(x => { const hay = manHay(x); return qWords.every(w => hay.includes(w)); }) : allItems;
     // 先对完整结果排序再截断 300，保证「时间 新→旧」排出来的就是最新的那些，而不是最早 300 个里再排
-    const pool = tcfSortItems(manual ? allItems : hits);
+    const pool = tcfSortItems(manual ? manPool : hits);
     const shown = pool.length > 300 ? pool.slice(0, 300) : pool;
     const viewTiles = state.tcFilterView === 'tiles';
     tcfCount.textContent = manual
-      ? `手工挑视频 · 全部下载 ${allItems.length} 个`
+      ? (manQ ? `手工挑视频 · 找到 ${manPool.length} 个（共 ${allItems.length} 个）` : `手工挑视频 · 全部下载 ${allItems.length} 个`)
       : (wanted.length ? `命中 ${hits.length} 个视频 · 同时含 ${wanted.length} 个标签` : '还没选标签');
     // 已勾选的视频固定显示在结果栏最上面，下面接着显示当前筛选出来的视频
     const tagCollOf = new Map();        // path -> [标签合集名...]，只在视频确实进了手工合集时才有
@@ -5089,34 +5099,54 @@ async function renderTagCollPage(allItems, force) {
       bindSelClear();
       return;
     }
-    tcfResults.classList.toggle('empty', !shown.length && !selItems.length);
-    if (!shown.length) {
+    const keepToolbar = manual && !!manQ;   // 搜索没结果也保留搜索框和工具条，方便改关键词
+    tcfResults.classList.toggle('empty', !shown.length && !selItems.length && !keepToolbar);
+    if (!shown.length && !keepToolbar) {
       tcfResults.innerHTML = selHtml + `<div class="tcf-empty-tip"><div class="tcf-empty-ico">🔍</div>
         <div class="tcf-empty-tx">${manual ? '下载库里还没有能挑的视频' : `没有视频同时带这 ${wanted.length} 个标签<br/>去掉一两个再看看`}</div></div>`;
       bindSelClear();
       return;
     }
     const selN = sel.size;
-    const switcher = `<div class="tcf-viewsw dl-viewsw">
-      <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
-      <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>
-      <div class="dl-vswbox tcf-sortbox" id="tcfSortBox">
-        <button class="dl-vs-toggle" id="tcfSortToggle" title="给筛选出来的视频排序（时间按文件修改时间，新下载的排在前面）"><span>排序</span><i class="dl-vs-cur">${esc(TCF_SORTS.find(x => x[0] === state.tcfSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
+    const viewBtnsHtml = `<button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
+      <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>`;
+    const sortBoxHtml = `<div class="dl-vswbox tcf-sortbox" id="tcfSortBox">
+        <button class="dl-vs-toggle" id="tcfSortToggle" title="给这里列出的视频排序（时间按文件修改时间，新下载的排在前面）"><span>排序</span><i class="dl-vs-cur">${esc(TCF_SORTS.find(x => x[0] === state.tcfSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
         <div class="dl-vs-pop" id="tcfSortPop" role="menu">${TCF_SORTS.map(([v, label]) => `<button data-tcfsort="${v}" class="${state.tcfSort === v ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
-      </div>
-      <span class="tcf-selbar">
-        <button class="mini${manual ? ' on' : ''}" id="tcfPoolAll" title="${manual ? '回到只列标签命中的视频' : '不按标签，把全部下载列出来自由勾'}">${manual ? '◀ 只看命中' : '＋ 手工挑视频'}</button>
+      </div>`;
+    const poolBtnHtml = `<button class="mini${manual ? ' on' : ''}" id="tcfPoolAll" title="${manual ? '回到只列标签命中的视频' : '不按标签，把全部下载列出来自由勾'}">${manual ? '◀ 只看命中' : '＋ 手工挑视频'}</button>`;
+    const selBtnsHtml = `${poolBtnHtml}
         <button class="mini" id="tcfSelAll" title="把结果里的视频全勾上">☑ 全选</button>
         <button class="mini" id="tcfSelInv" title="已选的取消、没选的勾上">⇄ 反选</button>
         <button class="mini" id="tcfSelNone" title="全部取消勾选"${selN ? '' : ' disabled'}>✕ 清空勾选</button>
-        <span class="hint" id="tcfSelCnt">已选 <b id="tcfSelNum">${selN}</b> 个 · 继续点视频可多选</span>
-        <button class="mini on" id="tcfSelMake" title="用勾选的视频新建一个本地合集"${selN ? '' : ' disabled'}>＋ 用勾选建合集</button>
-      </span>
-      <button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button></div>`;
+        <span class="hint" id="tcfSelCnt">已选 <b id="tcfSelNum">${selN}</b> 个 · 继续点视频可多选</span>`;
+    const makeBtnHtml = `<button class="mini on" id="tcfSelMake" title="用勾选的视频新建一个本地合集"${selN ? '' : ' disabled'}>＋ 用勾选建合集</button>`;
+    const playAllHtml = `<button class="tcf-playall" id="tcfPlayAll" title="按当前顺序连续播放这里的全部视频">▶ 播放全部（${shown.filter(x => x.exists).length}）</button>`;
+    // v490：手工挑视频时顶行放搜索框（红框位置），底行放「建合集 + 排序 + 播放全部」
+    const switcher = manual
+      ? `<div class="tcf-viewsw dl-viewsw tcf-manview">
+        <div class="tcf-vrow tcf-vrow-top">
+          ${viewBtnsHtml}
+          <div class="dl-search tcf-mansearch${manQ ? ' on' : ''}" id="tcfManSearch" title="搜索手工挑选池：标题、标签、作者、番号、文件名，空格分隔多个词">
+            <i class="dl-search-ico">🔍</i>
+            <input id="tcfManQ" type="search" spellcheck="false" autocomplete="off" placeholder="搜索视频标题 / 标签 / 作者 / 番号…" value="${esc(state.tcfManQ || '')}" />
+            ${manQ ? `<button type="button" class="dl-search-clear" id="tcfManQClear" title="清空搜索，显示全部下载">✕</button>` : ''}
+          </div>
+        </div>
+        <div class="tcf-selbar tcf-vrow tcf-vrow-acts">${selBtnsHtml}</div>
+        <div class="tcf-vrow tcf-vrow-bot">${makeBtnHtml}${sortBoxHtml}${playAllHtml}</div>
+      </div>`
+      : `<div class="tcf-viewsw dl-viewsw">
+        ${viewBtnsHtml}
+        ${sortBoxHtml}
+        <span class="tcf-selbar">${selBtnsHtml}${makeBtnHtml}</span>
+        ${playAllHtml}
+      </div>`;
     // 手工挑视频时按「这个视频本来属于哪个合集」分组 —— 用下载页那套 类型|||文件夹 当合集，
     // 不是手工建过的标签合集（那个可能是空的）。点合集名能整组勾上／取消
     let groups = null;
-    if (manual) {
+    // v490：默认顺序下保留按原文件夹分组；选了时间/名称排序就平铺，避免分组把全局排序顺序打乱
+    if (manual && shown.length && state.tcfSort === 'default') {
       const map = new Map();            // gkey -> items[]
       shown.forEach(x => {
         const k = gkey(x);
@@ -5133,9 +5163,12 @@ async function renderTagCollPage(allItems, force) {
       : '';
     // 已勾选的视频固定显示在上面红框区，下面只显示还没勾的，避免同一个视频出现两次
     const rest = shown.filter(x => !sel.has(x.path));
-    const restEmpty = groups ? groups.every(g => g.items.every(x => sel.has(x.path))) : rest.length === 0;
+    const restEmpty = shown.length > 0 && (groups ? groups.every(g => g.items.every(x => sel.has(x.path))) : rest.length === 0);
     const restHint = restEmpty ? `<div class="hint" style="margin:8px 0">筛选出来的视频已经全部勾上，都在上面了</div>` : '';
-    const body = groups
+    const noResHtml = (manual && manQ && !shown.length)
+      ? `<div class="tcf-noresult"><div class="tcf-noresult-ico">🔎</div><div>没找到含「<b>${esc(manQ)}</b>」的视频<br/><span class="hint">换个关键词试试；可搜标题、文件名、标签、作者、番号、类型和文件夹</span></div><button type="button" class="mini on" id="tcfManQClear2">清空搜索</button></div>`
+      : '';
+    const body = noResHtml || (groups
       ? gbar + restHint + groups.map(g => {
           const restItems = g.items.filter(x => !sel.has(x.path));
           if (!restItems.length) return '';
@@ -5150,9 +5183,9 @@ async function renderTagCollPage(allItems, force) {
         }).join('')
       : restHint + (viewTiles
         ? `<div class="tcf-tiles">${rest.map(tileOf).join('')}</div>`
-        : `<div class="tcf-list">${rest.map(x => tcfRowHtml(x, sel)).join('')}</div>`);
+        : `<div class="tcf-list">${rest.map(x => tcfRowHtml(x, sel)).join('')}</div>`));
     const moreHint = pool.length > shown.length
-      ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，用右边的标签缩一下范围</div>`
+      ? `<div class="hint" style="margin:6px 0 0">还有 ${pool.length - shown.length} 个没列出来，${manual ? '用上面的搜索缩小范围，或换个排序看看' : '用右边的标签缩一下范围'}</div>`
       : '';
     // 「用勾选建合集」的面板：状态存在 state 里跟着重画 —— 以前是临时插一段 DOM，
     // 这页只要被重画一次（切视图、改标签、焦点/滚动引起的重绘都算）它就当场没了
@@ -5186,6 +5219,46 @@ async function renderTagCollPage(allItems, force) {
     if (keepFocus) { const el = document.getElementById(keepFocus); if (el) el.focus(); }
     if (keepGSL) { const g = document.querySelector('.tcf-gbar'); if (g) g.scrollLeft = keepGSL; }
     if (keepTop) tcfResults.scrollTop = keepTop;
+    // v490：手工挑视频搜索框：边打边筛，输入法组合期间绝不重画；清空/ESC 恢复全部下载
+    const clearManQ = () => {
+      state.tcfManQ = '';
+      drawTcf();
+      tcfResults.scrollTop = 0;
+      const el = document.getElementById('tcfManQ');
+      if (el) el.focus();
+    };
+    const manQEl = document.getElementById('tcfManQ');
+    if (manQEl) {
+      let composing = false;
+      const applyManQ = () => {
+        const next = manQEl.value;
+        if ((state.tcfManQ || '') === next) return;
+        state.tcfManQ = next;
+        drawTcf();
+        tcfResults.scrollTop = 0;
+        const el = document.getElementById('tcfManQ');
+        if (el) {
+          el.focus();
+          const L = el.value.length;
+          try { el.setSelectionRange(L, L); } catch (e) {}
+        }
+      };
+      manQEl.addEventListener('compositionstart', () => { composing = true; });
+      manQEl.addEventListener('compositionend', () => { composing = false; applyManQ(); });
+      manQEl.oninput = (ev) => {
+        if (composing || (ev && ev.isComposing)) return;
+        applyManQ();
+      };
+      manQEl.onkeydown = (ev) => {
+        if (ev.isComposing) return;
+        if (ev.key === 'Enter') ev.preventDefault();
+        if (ev.key === 'Escape' && state.tcfManQ) { ev.preventDefault(); clearManQ(); }
+      };
+    }
+    const manClear1 = document.getElementById('tcfManQClear');
+    if (manClear1) manClear1.onclick = (ev) => { ev.stopPropagation(); clearManQ(); };
+    const manClear2 = document.getElementById('tcfManQClear2');
+    if (manClear2) manClear2.onclick = (ev) => { ev.stopPropagation(); clearManQ(); };
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
@@ -5198,6 +5271,8 @@ async function renderTagCollPage(allItems, force) {
         tcfSortBox.classList.toggle('open', state.tcfSortOpen);
         tcfSortToggle.classList.toggle('open', state.tcfSortOpen);
         if (state.tcfSortOpen) {
+          // v490：先同步定位一次，再在下一帧复核；后台/headless 页 rAF 不跑时也不会退回默认的 fixed 右下角
+          _fitDlVsPop(tcfSortBox);
           requestAnimationFrame(() => _fitDlVsPop(tcfSortBox));
           const closer = (e) => {
             if (tcfSortBox.contains(e.target)) return;
@@ -5238,7 +5313,7 @@ async function renderTagCollPage(allItems, force) {
       b.onmousedown = ev => ev.stopPropagation();
     });
     const bindMini = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
-    bindMini('tcfPoolAll', (ev) => { ev.stopPropagation(); state.tcfPoolAll = !manual; drawTcf(); });
+    bindMini('tcfPoolAll', (ev) => { ev.stopPropagation(); if (manual) state.tcfManQ = ''; state.tcfPoolAll = !manual; drawTcf(); });
     bindMini('tcfSelAll', (ev) => { ev.stopPropagation(); shown.forEach(x => sel.add(x.path)); drawTcf(); });
     bindMini('tcfSelInv', (ev) => {
       ev.stopPropagation();
@@ -5498,6 +5573,7 @@ async function renderTagCollPage(allItems, force) {
       sortBox.classList.toggle('open', state.tcCollSortOpen);
       sortToggle.classList.toggle('open', state.tcCollSortOpen);
       if (state.tcCollSortOpen) {
+        _fitDlVsPop(sortBox);
         requestAnimationFrame(() => _fitDlVsPop(sortBox));
         const closer = (e) => {
           if (sortBox.contains(e.target)) return;
