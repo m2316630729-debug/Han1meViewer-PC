@@ -1,5 +1,5 @@
-﻿# 结束 Han1meViewer PC（开发目录版）：先按窗口标题发 WM_CLOSE（走正常关窗流程，有下载会弹确认），
-# 再按「命令行里同时出现本目录 + app.py」兜底杀残留进程，不动机器上别的 Python 程序。
+﻿# 结束 Han1meViewer PC（开发目录版）：窗口关闭按钮只收进托盘，所以先发 WM_CLOSE 收窗，
+# 再按「命令行里同时出现本目录 + app.py」强制结束本目录进程，不动机器上别的 Python 程序。
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ErrorActionPreference = 'SilentlyContinue'
 

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import webbrowser
 from datetime import datetime
@@ -39,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v471"
+APP_VER = "v482"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -901,31 +902,72 @@ def _page_args(url: str, proxy: bool) -> list[str]:
     return args + [url]
 
 
-def _get_text(url: str, timeout: int = 60) -> str:
-    """抓页面：按 _route 记住的线路走，没记过的默认先直连再代理。
+def _get_text(url: str, timeout: int = 60, hedge: bool = False) -> str:
+    """抓页面：始终先直连，直连失败且代理确实在线时才走代理兜底。
 
-    以前固定「先代理后直连」：Clash 半死（7897 在听但不转发）时每个页面都要
-    白等一次 curl 超时，首页能拖到一分钟。现在跟下载线路一样：首连记住快的
-    那条，之后一直走它；偶尔失败再交替换线重试。
-
-    镜像自己会 302 到别的域名，那一跳的 TLS 握手经常被重置（curl 35
-    Recv failure / schannel handshake），同一条命令隔一会儿再敲就又通了 ——
-    重试一轮就能扛住抖动，否则详情页直接 502，用户以为站点没了。
+    旧代码把 np 当成「要不要走代理」传反了：注释写默认直连，实际首轮就带 -x。
+    系统里只要还存着一个半死的代理（端口不转发），每次搜索都要先等一次
+    代理超时。现在先直连；只有直连失败、并且本机代理端口真的能连上时，
+    才尝试代理。镜像偶尔 TLS 抖动时再直连重试一轮，不再在死代理上反复等待。
     """
     err = ""
     host = _host(url)
-    order = [_route.get("page:" + host, False), True]   # 页面线路独立记忆，默认直连
-    for attempt in range(3):
-        for np in order:
-            r = _curl(_page_args(url, not np), timeout)
+    key = "page:" + host
+    if hedge:
+        # 搜索页单独加一层对冲：同一条直连请求同时发两份，谁先成功用谁。
+        # 站点偶发单条连接卡住或 TLS 握手失败（curl 28 / curl 35），另一条通常
+        # 1~2 秒就回来；整轮两份都失败时稍等再来一轮，不把偶发失败丢给用户。
+        # 慢的那条到 timeout 自己结束，成功返回后不再等它。
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+
+        for hround in range(2):
+            ex = ThreadPoolExecutor(max_workers=2, thread_name_prefix="search-hedge")
+            futs = [ex.submit(_curl, _page_args(url, False), timeout) for _ in range(2)]
+            pending = set(futs)
+            try:
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        try:
+                            r = fut.result()
+                        except Exception as exc:
+                            err = f"curl {type(exc).__name__}: {exc}"
+                            continue
+                        body = r.stdout.decode("utf-8", "replace")
+                        if r.returncode == 0 and len(body) > 1000 and "Attention Required" not in body[:4000]:
+                            _route[key] = True
+                            return body
+                        err = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
+            if hround == 0:
+                time.sleep(0.25)
+        proxy_url = _state["proxy"] if _state["proxy"] else ""
+        if proxy_url and _proxy_alive_url(proxy_url):
+            r = _curl(_page_args(url, True), timeout)
             body = r.stdout.decode("utf-8", "replace")
             if r.returncode == 0 and len(body) > 1000 and "Attention Required" not in body[:4000]:
-                _route["page:" + host] = np
+                _route[key] = False
                 return body
             err = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
-        if attempt < 2:
-            order = list(reversed(order))
-            time.sleep(0.6 + attempt * 0.8)
+        raise RuntimeError(err or "抓取失败")
+    for attempt in range(2):
+        r = _curl(_page_args(url, False), timeout)
+        body = r.stdout.decode("utf-8", "replace")
+        if r.returncode == 0 and len(body) > 1000 and "Attention Required" not in body[:4000]:
+            _route[key] = True
+            return body
+        err = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
+        proxy_url = _state["proxy"] if _state["proxy"] else ""
+        if proxy_url and _proxy_alive_url(proxy_url):
+            r = _curl(_page_args(url, True), timeout)
+            body = r.stdout.decode("utf-8", "replace")
+            if r.returncode == 0 and len(body) > 1000 and "Attention Required" not in body[:4000]:
+                _route[key] = False
+                return body
+            err = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
+        if attempt < 1:
+            time.sleep(0.4)
     raise RuntimeError(err or "抓取失败")
 
 
@@ -933,14 +975,18 @@ def _get_ajax(url: str, timeout: int = 60) -> str:
     """站点的 AJAX 接口（/loadComment、/loadReplies）：要 X-Requested-With，返回 JSON 文本。"""
     err = ""
     host = _host(url)
-    for np in [_route.get("page:" + host, False), True]:
-        args = _page_args(url, not np)
+    routes = [False]
+    proxy_url = _state["proxy"] if _state["proxy"] else ""
+    if proxy_url and _proxy_alive_url(proxy_url):
+        routes.append(True)
+    for use_proxy in routes:
+        args = _page_args(url, use_proxy)
         args = args[:-1] + ["-H", "X-Requested-With: XMLHttpRequest",
                             "-H", "Accept: application/json, text/javascript, */*; q=0.01", args[-1]]
         r = _curl(args, timeout)
         body = r.stdout.decode("utf-8", "replace")
         if r.returncode == 0 and len(body) > 20 and "Attention Required" not in body[:2000]:
-            _route["page:" + host] = np
+            _route["page:" + host] = not use_proxy
             return body
         err = f"curl {r.returncode} {r.stderr.decode('utf-8', 'replace')[:120]}"
     raise RuntimeError(err or "AJAX 请求失败")
@@ -1061,7 +1107,8 @@ def _curl_image(url: str, path: Path) -> None:
 
 
 # ── 站点抓取 ───────────────────────────────────────────────────────────────
-async def fetch(path: str, *, params: Optional[dict[str, Any]] = None, rescue: bool = True) -> str:
+async def fetch(path: str, *, params: Optional[dict[str, Any]] = None, rescue: bool = True,
+                timeout: Optional[int] = None, hedge: bool = False) -> str:
     """优先用户选定站点；它不通时自动救援到可用站点，绝不让界面卡在 502。
 
     设置里锁定过站点（base_locked）时不再自动改站点，否则用户手选的站点会被
@@ -1077,7 +1124,7 @@ async def fetch(path: str, *, params: Optional[dict[str, Any]] = None, rescue: b
     for base in [_state["base"]] + others:
         url = urljoin(base, path or _home_path(base)) + qs
         try:
-            html = await asyncio.to_thread(_get_text, url)
+            html = await asyncio.to_thread(_get_text, url, timeout or 60, hedge)
         except Exception as exc:
             errors.append(f"{base} -> {exc}")
             continue
@@ -1412,6 +1459,8 @@ class Video:
     comments_count: int = 0
     playlist: list[dict[str, Any]] | None = None
     related: list[dict[str, Any]] | None = None
+    playlist_title: str = ""
+    playlist_id: str = ""
     favorite: bool = False
     artist_id: str = ""
     subscribed: bool = False
@@ -1424,6 +1473,32 @@ class Video:
 
 
 _CANON_PAT = re.compile(r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"', re.I)
+
+
+def _playlist_info(soup: BeautifulSoup) -> tuple[str, str]:
+    """播放清单页头：标题 + 清单 ID。
+
+    站点的清单标题只在详情页 `.video-playlist-wrapper h4 a` 里出现，
+    同一个清单里的每一集都能读到同一个标题和 list 参数；没有清单就返回空。
+    """
+    wrap = soup.select_one(".video-playlist-wrapper")
+    if wrap is None:
+        return "", ""
+    a = wrap.select_one('h4 a[href*="playlist"]')
+    if a is None:
+        return "", ""
+    title = re.sub(r"\s+", " ", a.get_text(" ", strip=True) or "").strip()
+    href = a.get("href") or ""
+    pid = ""
+    try:
+        pid = str((parse_qs(urlparse(href).query).get("list") or [""])[0]).strip()
+    except Exception:
+        pid = ""
+    if not pid:
+        m = re.search(r"[?&]list=([^&#]+)", href)
+        pid = m.group(1) if m else ""
+    pid = re.sub(r"[^0-9A-Za-z_-]", "", pid)[:40]
+    return _safe_name(title, 80), pid
 
 
 def _canonical_url(html: str) -> str:
@@ -1579,8 +1654,10 @@ def parse_video(html: str, code: str, base_url: str = "") -> Video:
             subscribed = sub_artist_id in _sub_ids()
 
     playlist: list[dict[str, Any]] = []
+    playlist_title, playlist_id = "", ""
     pl = soup.select_one("#playlist-scroll") or soup.select_one(".video-playlist-wrapper")
     if pl:
+        playlist_title, playlist_id = _playlist_info(soup)
         playlist = parse_cards(pl, CARD_SEL, 120)
         playlist = _expand_playlist(html, playlist, base_url)
     related = parse_cards(html, "#related-tabcontent div[class^=horizontal-card], "
@@ -1603,7 +1680,7 @@ def parse_video(html: str, code: str, base_url: str = "") -> Video:
         upload_time=upload_time, views=views, tags=tags, tag_items=tag_items, sources=sources, artist=artist,
         artist_avatar=artist_avatar, artist_link=artist_link, genre=genre,
         like_pct=like_pct, like_count=like_count, comments_count=comments_count,
-        playlist=playlist, related=related,
+        playlist=playlist, related=related, playlist_title=playlist_title, playlist_id=playlist_id,
         artist_id=sub_artist_id, subscribed=subscribed, sub_user_id=sub_user_id,
     )
 
@@ -1712,6 +1789,8 @@ def _comment_form_fields(code: str) -> tuple[dict[str, str], str]:
 # ── 标签目录：站点 /search 表单里 242 个 checkbox，value 是繁体原词、span 是简体显示名 ──
 _tag_cache: dict[str, Any] = {"groups": [], "alias": {}, "labels": {}, "at": 0.0}
 TAG_TTL = 6 * 3600
+TAG_CATALOG_CACHE_FILE = DATA_DIR / "tag_catalog_cache.json"
+_tag_catalog_lock = threading.Lock()
 
 
 def _split_tags_group(modal) -> list[dict[str, Any]]:
@@ -1738,34 +1817,73 @@ def _split_tags_group(modal) -> list[dict[str, Any]]:
 
 
 def load_tag_catalog() -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """拉取并解析标签目录；结果缓存 6 小时。返回 (groups, alias)。"""
+    """拉取并解析标签目录；结果内存+磁盘缓存 6 小时。返回 (groups, alias)。"""
     now = time.time()
+    base = _state["base"] if is_hanime() else BASES[0]
     if _tag_cache["groups"] and now - _tag_cache["at"] < TAG_TTL:
         return _tag_cache["groups"], _tag_cache["alias"]
-    base = _state["base"] if is_hanime() else BASES[0]
-    html = _get_text(urljoin(base, "search"))
-    soup = BeautifulSoup(html, "lxml")
-    form = None
-    for cand in soup.select("form"):
-        if (cand.get("action") or "").endswith("/search"):
-            form = cand
-            break
-    groups: list[dict[str, Any]] = []
-    alias: dict[str, str] = {}
-    labels: dict[str, str] = {}
-    if form is not None:
-        for modal in form.select("div.modal"):
-            if modal.select('input[name="tags[]"]'):
-                groups = _split_tags_group(modal)
-                break
-    for g in groups:
-        for t in g["tags"]:
-            alias[t["value"]] = t["value"]
-            alias[t["label"]] = t["value"]
-            alias[t["label"].replace(" ", "")] = t["value"]
-            labels[t["value"]] = t["label"]
-    _tag_cache.update({"groups": groups, "alias": alias, "labels": labels, "at": now})
-    return groups, alias
+    with _tag_catalog_lock:
+        # 等锁期间可能刚被另一个请求拉好了
+        now = time.time()
+        if _tag_cache["groups"] and now - _tag_cache["at"] < TAG_TTL:
+            return _tag_cache["groups"], _tag_cache["alias"]
+        disk: Optional[dict[str, Any]] = None
+        try:
+            raw = json.loads(TAG_CATALOG_CACHE_FILE.read_text("utf-8"))
+            if (isinstance(raw, dict) and raw.get("groups")
+                    and str(raw.get("base") or "") == base):
+                disk = raw
+                disk_at = float(raw.get("at") or 0)
+                if now - disk_at < TAG_TTL:
+                    _tag_cache.update({"groups": raw.get("groups") or [],
+                                       "alias": raw.get("alias") or {},
+                                       "labels": raw.get("labels") or {}, "at": disk_at})
+                    return _tag_cache["groups"], _tag_cache["alias"]
+        except Exception:
+            disk = None
+        try:
+            html = _get_text(urljoin(base, "search"))
+            soup = BeautifulSoup(html, "lxml")
+            form = None
+            for cand in soup.select("form"):
+                if (cand.get("action") or "").endswith("/search"):
+                    form = cand
+                    break
+            groups: list[dict[str, Any]] = []
+            alias: dict[str, str] = {}
+            labels: dict[str, str] = {}
+            if form is not None:
+                for modal in form.select("div.modal"):
+                    if modal.select('input[name="tags[]"]'):
+                        groups = _split_tags_group(modal)
+                        break
+            for g in groups:
+                for t in g["tags"]:
+                    alias[t["value"]] = t["value"]
+                    alias[t["label"]] = t["value"]
+                    alias[t["label"].replace(" ", "")] = t["value"]
+                    labels[t["value"]] = t["label"]
+            if not groups:
+                raise RuntimeError("站点标签目录为空")
+            _tag_cache.update({"groups": groups, "alias": alias, "labels": labels, "at": now})
+            try:
+                tmp = TAG_CATALOG_CACHE_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"base": base, "at": now, "groups": groups,
+                                           "alias": alias, "labels": labels},
+                                          ensure_ascii=False), "utf-8")
+                os.replace(tmp, TAG_CATALOG_CACHE_FILE)
+            except Exception:
+                pass
+            return groups, alias
+        except Exception:
+            # 站点暂时不通时，过期但同站点的目录仍可作为回退，至少不把标签合集拖成整页失败
+            if disk:
+                _tag_cache.update({"groups": disk.get("groups") or [],
+                                   "alias": disk.get("alias") or {},
+                                   "labels": disk.get("labels") or {},
+                                   "at": now - TAG_TTL + 300})
+                return _tag_cache["groups"], _tag_cache["alias"]
+            raise
 
 
 def is_hanime() -> bool:
@@ -3077,6 +3195,25 @@ async def home():
         raise
 
 
+_SEARCH_HTML_TTL = 20.0
+_search_html_cache: dict[str, tuple[float, str]] = {}
+
+
+async def _search_html(params: dict[str, Any]) -> str:
+    """搜索页 HTML 短缓存：同一组条件 20 秒内直接复用，返回前仍重新解析并刷新已下载角标。"""
+    key = json.dumps([_state["base"], params], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    now = time.time()
+    hit = _search_html_cache.get(key)
+    if hit is not None and now - hit[0] < _SEARCH_HTML_TTL:
+        return hit[1]
+    html = await fetch("search", params=params, timeout=15, hedge=True)
+    _search_html_cache[key] = (time.time(), html)
+    if len(_search_html_cache) > 64:
+        for old_key in sorted(_search_html_cache, key=lambda k: _search_html_cache[k][0])[:len(_search_html_cache) - 48]:
+            _search_html_cache.pop(old_key, None)
+    return html
+
+
 @app.get("/api/search")
 async def search(q: str = "", page: int = 1, genre: str = "", sort: str = "",
                  date: str = "", duration: str = "", broad: bool = False,
@@ -3088,7 +3225,7 @@ async def search(q: str = "", page: int = 1, genre: str = "", sort: str = "",
         ap: dict[str, Any] = {"page": page, "type": "artist"}
         if q:
             ap["query"] = q
-        html = await fetch("search", params=ap)
+        html = await _search_html(ap)
         return {"items": [], "artists": parse_artists(html), "page": page,
                 "maxPage": parse_artist_max_page(html, page), "query": q,
                 "tags": [], "labels": [], "type": "artist"}
@@ -3126,7 +3263,7 @@ async def search(q: str = "", page: int = 1, genre: str = "", sort: str = "",
         params["duration"] = duration
     if broad and picked:
         params["broad"] = "on"
-    html = await fetch("search", params=params)
+    html = await _search_html(params)
     items = parse_cards(html, CARD_SEL, 120)
     _attach_dl_badges(items)
     return {"items": items, "page": page, "maxPage": parse_max_page(html, page), "query": q,
@@ -4967,6 +5104,92 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
 
 # ── 自定义站点：yt-dlp 片单 / 解析 / 混流 / 弹幕 / 评论 ──
 
+def _bili_video_title(url: str) -> str:
+    """从 B 站公开 view API 取原视频标题，供外链下载命名。
+
+    yt-dlp 在部分网络环境下会读不到 B 站标题，之前直接落成
+    ``www.bilibili.com-时间戳``；这里单独走公开接口，短线先还原 BV，
+    多 P 时把分 P 名一起带上，避免同标题互相覆盖。
+    """
+    u = str(url or "").strip()
+    try:
+        host = (urlparse(u).hostname or "").lower()
+    except Exception:
+        host = ""
+    if any(host == d or host.endswith("." + d) for d in ("b23.tv", "bili2233.cn")):
+        r = _curl(["-A", UA, "-H", "Referer: https://www.bilibili.com/",
+                   "--max-time", "15", "-o", os.devnull, "-w", "%{url_effective}", u],
+                  timeout=20)
+        if r.returncode == 0 and r.stdout:
+            u = r.stdout.decode("utf-8", "replace").strip() or u
+    m = re.search(r"BV[0-9A-Za-z]{10}", u)
+    param = ""
+    if m:
+        param = "bvid=" + m.group(0)
+    else:
+        ma = re.search(r"/video/av(\d+)", u, re.I)
+        if ma:
+            param = "aid=" + ma.group(1)
+    if not param:
+        return ""
+    try:
+        pnum = int((parse_qs(urlparse(u).query).get("p") or ["1"])[0])
+    except Exception:
+        pnum = 1
+    buv = "buvid3=" + uuid.uuid4().hex.upper() + "infoc"
+    hdr = ["-A", UA, "-H", "Referer: https://www.bilibili.com/",
+           "-H", "Accept: application/json", "-b", buv]
+    api = f"https://api.bilibili.com/x/web-interface/view?{param}"
+    routes = [[]]
+    if _state.get("proxy"):
+        routes.append(["-x", _state["proxy"]])
+    for extra in routes:
+        try:
+            r = _curl(["--max-time", "15"] + hdr + extra + [api], timeout=20)
+            if r.returncode != 0 or not r.stdout:
+                continue
+            d = json.loads(r.stdout.decode("utf-8", "replace"))
+            if d.get("code") != 0:
+                continue
+            data = d.get("data") or {}
+            title = str(data.get("title") or "").strip()
+            pages = data.get("pages") or []
+            if title and len(pages) > 1:
+                pg = next((x for x in pages if int(x.get("page") or 0) == pnum), None)
+                part = str((pg or {}).get("part") or "").strip()
+                if part and part != title:
+                    title = f"{title} - {part}"
+            title = _safe_name(title, 120)
+            if title:
+                return title
+        except Exception:
+            continue
+    return ""
+
+
+def _webpage_title(url: str, referer: str = "") -> str:
+    """yt-dlp 拿不到标题时，再直接从网页 og:title / <title> 捞一次。"""
+    try:
+        raw = _curl_bytes(url, timeout=20, referer=referer or url)
+        s = raw.decode("utf-8", "replace")
+    except Exception:
+        return ""
+    title = ""
+    m = (re.search(r"""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)""", s, re.I)
+         or re.search(r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']""", s, re.I))
+    if m:
+        title = m.group(1)
+    if not title:
+        m = re.search(r"<title[^>]*>(.*?)</title>", s, re.S | re.I)
+        if m:
+            title = m.group(1)
+    title = html_module.unescape(re.sub(r"<[^>]+>", " ", title or ""))
+    title = re.sub(
+        r"(?:\s*[_|\-–—]\s*(?:哔哩哔哩|bilibili(?:\.com)?|YouTube|腾讯视频|爱奇艺|优酷)\s*)+$",
+        "", title, flags=re.I)
+    return _clean_title(title)
+
+
 def _bili_season_entries(url: str) -> list[dict[str, Any]]:
     """yt-dlp 把 B 站单集页当单条时，从 view API 把所属 ugc_season 展开成分集。"""
     m = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I)
@@ -5928,10 +6151,25 @@ def _dl_path(title: str, quality: str, is_hls: bool, author: str = "", genre: st
     return DATA_DIR / "downloads" / kind / folder / name
 
 
+def _pl_group_key(rec: dict) -> str:
+    """同一条网页播放清单的稳定分组键。"""
+    pid = str(rec.get("playlist_id") or "").strip()
+    if pid:
+        return "p:" + pid
+    title = str(rec.get("playlist_title") or "").strip()
+    return ("t:" + title) if title else ""
+
+
+def _pl_generic_name(name: str) -> bool:
+    """旧版外链留下的「视频 408954」这类无语义文件夹名，不当成用户命名。"""
+    return bool(re.fullmatch(r"视频[\s_\-]*\d+", str(name or "").strip()))
+
+
 def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: str = "",
                 author: str = "", genre: str = "", mode: str = "curl",
                 referer: str = "", force: bool = False,
-                             tags: list[str] | None = None, album: str = "") -> tuple[Path, bool]:
+                             tags: list[str] | None = None, album: str = "",
+                             playlist_id: str = "", playlist_title: str = "") -> tuple[Path, bool]:
     """登记一条下载任务并塞进队列。
 
     去重：同一部片（同名文件已存在 / 已在排队或下载中 / 记录里同 code 已有完成文件）
@@ -5941,9 +6179,36 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
     # yt-dlp 交出来的容器统一是 mp4，别因为源地址带 .m3u8 就落成 .ts
     as_hls = ".m3u8" in url.lower() and mode != "ytdlp"
     album = _safe_name(album, 80)
+    playlist_id = re.sub(r"[^0-9A-Za-z_-]", "", str(playlist_id or ""))[:40]
+    playlist_title = _safe_name(str(playlist_title or ""), 80)
+    group_title = ""
+    _pl_kinds: dict[str, int] = {}
+    if playlist_id or playlist_title:
+        # 同一个网页播放清单固定用一个文件夹；用户改过清单文件夹名就继续沿用它。
+        # 同清单里各集统一用已有组的类型，避免跨类型时被页面拆成两个合集。
+        for old in _state["downloads"]:
+            if playlist_id:
+                same = str(old.get("playlist_id") or "") == playlist_id
+            else:
+                same = str(old.get("playlist_title") or "") == playlist_title
+            if not same:
+                continue
+            if not group_title:
+                gt = _safe_name(str(old.get("group_title") or old.get("playlist_title") or ""), 80)
+                if gt:
+                    group_title = gt
+            _okind = _genre_label(str(old.get("genre") or ""))
+            if _okind and _okind != LINK_GENRE:
+                _pl_kinds[_okind] = _pl_kinds.get(_okind, 0) + 1
+        if not group_title and playlist_title:
+            group_title = playlist_title
+        if group_title:
+            album = group_title
     _gz = _genre_label(genre)
     if not _gz and _is_bili_url(url):
         _gz = LINK_GENRE
+    if _pl_kinds and _gz != LINK_GENRE and not _is_bili_url(url):
+        _gz = max(_pl_kinds, key=_pl_kinds.get)
     _site = "bilibili" if _gz == LINK_GENRE and _is_bili_url(url) else ""
     path = _dl_path(title, quality, as_hls, author, _gz, album, site=_site)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -5959,7 +6224,19 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
     if not force:
         if path.exists() or (prog and prog.get("status") in ("queued", "downloading")):
             _r = next((x for x in _state["downloads"] if x.get("path") == str(path)), None)
+            if _r is not None and (playlist_id or playlist_title):
+                _changed = False
+                for _k, _v in (("playlist_id", playlist_id), ("playlist_title", playlist_title),
+                               ("group_title", group_title)):
+                    if _v and not _r.get(_k):
+                        _r[_k] = _v
+                        _changed = True
+                if _changed:
+                    save_state()
             _auto_tag_colls_for(str(path), (_r or {}).get("tags") or tags or [])
+            _dup_st = (prog or {}).get("status")
+            if path.exists() and _dup_st in (None, "done"):
+                _auto_collect_download(str(path))
             return path, False
         # 记录里同 code **同清晰度**已有能播的文件才算重复。
         # 别的清晰度下过不挡：同一部片可以同时留 2160P 和 480P（用户会按场合挑）。
@@ -5975,6 +6252,15 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                 # 否则文件还在写的时候 old.exists() 是 False，会漏过去多下一份
                 op = _progress.get(str(old)) or {}
                 if op.get("status") in ("queued", "downloading"):
+                    if playlist_id or playlist_title:
+                        _changed = False
+                        for _k, _v in (("playlist_id", playlist_id), ("playlist_title", playlist_title),
+                                       ("group_title", group_title)):
+                            if _v and not d.get(_k):
+                                d[_k] = _v
+                                _changed = True
+                        if _changed:
+                            save_state()
                     _auto_tag_colls_for(str(old), d.get("tags") or tags or [])
                     return old, False
                 if old.exists():
@@ -5988,7 +6274,17 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                         _progress.pop(str(old), None)
                         _state["downloads"].remove(d)
                         continue
+                    if playlist_id or playlist_title:
+                        _changed = False
+                        for _k, _v in (("playlist_id", playlist_id), ("playlist_title", playlist_title),
+                                       ("group_title", group_title)):
+                            if _v and not d.get(_k):
+                                d[_k] = _v
+                                _changed = True
+                        if _changed:
+                            save_state()
                     _auto_tag_colls_for(str(old), d.get("tags") or tags or [])
+                    _auto_collect_download(str(old))
                     return old, False
     _dl_pause.discard(str(path))
     _dl_cancel.discard(str(path))
@@ -6007,6 +6303,12 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
             rec.setdefault("tags_orig", list(rec["tags"]))
         if album:
             rec["subalbum"] = album
+        if playlist_id:
+            rec["playlist_id"] = playlist_id
+        if playlist_title:
+            rec["playlist_title"] = playlist_title
+        if group_title:
+            rec["group_title"] = group_title
     else:
         rec = {"name": path.name, "path": str(path), "status": "queued",
                "kind": "hls" if as_hls else "mp4",
@@ -6017,6 +6319,9 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                "title": title or path.stem,
                "tags": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
                "tags_orig": list(dict.fromkeys(str(t) for t in (tags or []) if str(t).strip())),
+               **({"playlist_id": playlist_id} if playlist_id else {}),
+               **({"playlist_title": playlist_title} if playlist_title else {}),
+               **({"group_title": group_title} if group_title else {}),
                **({"subalbum": album} if album else {})}
         _state["downloads"].insert(0, rec)
     # 下载时按这条视频的所有标签自动建标签合集，并让它凭标签自动进入这些合集
@@ -6614,7 +6919,7 @@ async def _ytdlp_meta(url: str, referer: str = "") -> tuple[str, str]:
             env=_ytdlp_env())
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=120)
     except Exception:
-        return ""
+        return "", ""
     lines = [x.strip() for x in (out or b"").decode("utf-8", "replace").splitlines()]
     title = lines[0][:160] if lines else ""
     thumb = ""
@@ -6725,6 +7030,7 @@ async def _dl_worker_loop() -> None:
                     size = max(1, int((_progress.get(str(path)) or {}).get("written") or 1))
                 _progress[str(path)] = {"total": size, "written": size,
                                         "status": "done"}
+                _auto_collect_download(str(path))
                 continue
             ref = str(job.get("referer") or "")
             await (_download_hls(url, path, ref, key) if is_hls
@@ -6790,6 +7096,7 @@ async def _dl_worker_loop() -> None:
                     path = out
                     key = str(out)
                     save_state()
+            _auto_collect_download(str(path))
         except _DlStop as stop:
             # 暂停 / 取消：不算失败，别写 error、别删已经下好的分片
             if stop.why == "cancelled":
@@ -6861,7 +7168,9 @@ async def download(body: dict[str, Any]):
                                  mode=str(body.get("mode") or "curl"),
                                  referer=str(body.get("referer") or ""),
                                  tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
-                                 album=str(body.get("album") or ""))
+                                 album=str(body.get("album") or ""),
+                                 playlist_id=str(body.get("playlist_id") or body.get("playlistId") or ""),
+                                 playlist_title=str(body.get("playlist_title") or body.get("playlistTitle") or ""))
     return {"ok": True, "path": str(path), "enqueued": enqueued,
             "duplicate": not enqueued}
 
@@ -7195,10 +7504,22 @@ async def download_link(body: dict[str, Any]):
                                         + "；包里也没有 yt-dlp.exe（tools\\yt-dlp.exe）")
     if not srcs and not scraped and not _is_direct_media(raw) and not _ytdlp():
         raise HTTPException(500, "包里没有 yt-dlp.exe，先把它放进 tools\\")
+    if (not srcs and not scraped and not _is_direct_media(raw) and not skip_meta
+            and not title and _is_bili_url(target)):
+        try:
+            title = await asyncio.to_thread(_bili_video_title, target)
+        except Exception as exc:
+            _say(f"B站标题获取失败 {raw[:70]}：{exc}")
     if not srcs and not scraped and not _is_direct_media(raw) and not skip_meta and (not title or not cover):
         m_title, m_thumb = await _ytdlp_meta(target, referer)
         title = title or m_title
         cover = cover or m_thumb
+    if (not srcs and not scraped and not _is_direct_media(raw) and not skip_meta
+            and not title):
+        try:
+            title = await asyncio.to_thread(_webpage_title, target, referer or raw)
+        except Exception as exc:
+            _say(f"网页标题获取失败 {raw[:70]}：{exc}")
     who = _host(raw) or "link"
     if srcs:
         # DPlayer 多集：每集一条 ytdlp 任务；标题用页面自带的 001/002/... 后缀防去重合并
@@ -7245,7 +7566,7 @@ async def download_batch(body: dict[str, Any]):
             last = ""
             for attempt in range(2):
                 try:
-                    html = await fetch("watch", params={"v": code}, rescue=False)
+                    html = await fetch("watch", params={"v": code}, rescue=False, timeout=20, hedge=True)
                     v = parse_video(html, code, urljoin(_state["base"], f"watch?v={code}"))
                     src = _pick_source(v.sources, quality)
                     if not src:
@@ -7253,7 +7574,8 @@ async def download_batch(body: dict[str, Any]):
                     title = v.title or titles.get(code) or code
                     path, enq = _dl_enqueue(src["url"], title, src.get("quality", ""), code,
                                             v.cover or "", v.artist or "", v.genre or "",
-                                            tags=v.tags or None, album=album)
+                                            tags=v.tags or None, album=album,
+                                            playlist_id=v.playlist_id, playlist_title=v.playlist_title)
                     if not enq:
                         return {"code": code, "ok": True, "duplicate": True,
                                 "title": title, "path": str(path)}
@@ -8311,6 +8633,17 @@ def _reorganize_downloads() -> dict:
     moved = skipped = 0
     meta_changed = 0
     root = DATA_DIR / "downloads"
+    _pl_kind_votes: dict[str, dict[str, int]] = {}
+    for _rec in _state["downloads"]:
+        if _genre_label(str(_rec.get("genre") or "")) == LINK_GENRE:
+            continue
+        _gk = _pl_group_key(_rec)
+        if not _gk or not (_rec.get("group_title") or _rec.get("playlist_title")):
+            continue
+        _vk = _safe_name(str(_rec.get("genre") or ""), 40) or "未分类"
+        _vv = _pl_kind_votes.setdefault(_gk, {})
+        _vv[_vk] = _vv.get(_vk, 0) + 1
+    _pl_kinds = {gk: max(vv, key=vv.get) for gk, vv in _pl_kind_votes.items()}
     for rec in list(_state["downloads"]):
         p = Path(str(rec.get("path") or ""))
         prog = _progress.get(str(p)) or {}
@@ -8341,6 +8674,9 @@ def _reorganize_downloads() -> dict:
             _is_bili = (_is_bili_url(_su)
                         or (len(rp) >= 2 and rp[0] == LINK_GENRE and rp[1].lower() in ("bilibili", "www.bilibili.com"))
                         or str(rec.get("author") or "").strip().lower() in ("bilibili", "www.bilibili.com"))
+        _pl_album = ""
+        if _rec_genre != LINK_GENRE and (rec.get("playlist_id") or rec.get("playlist_title")):
+            _pl_album = _safe_name(str(rec.get("group_title") or rec.get("playlist_title") or ""), 80)
         if _is_bili:
             _generic = ("bilibili", "bilibili.com", "www.bilibili.com")
             _sa = _safe_name(str(rec.get("subalbum") or ""), 60)
@@ -8355,6 +8691,14 @@ def _reorganize_downloads() -> dict:
             if _bili_album:
                 want = want / _bili_album
             want = want / p.name
+        elif _pl_album:
+            # 同一个网页播放清单固定归在一个清单文件夹下（不再按作者，也不再套子目录）
+            kind = _pl_kinds.get(_pl_group_key(rec), kind)
+            if rec.get("renamed"):
+                want = root / kind / _pl_album / p.name
+            else:
+                want = _dl_path(title, str(rec.get("quality") or ""),
+                                p.suffix.lower() == ".ts", author, kind, album=_pl_album)
         else:
             folder = _folder_for(title, author, kind)
             if rec.get("renamed"):
@@ -8376,6 +8720,16 @@ def _reorganize_downloads() -> dict:
                     _ch = True
                 if not _bili_album and rec.get("subalbum"):
                     rec.pop("subalbum", None)
+                    _ch = True
+                if _ch:
+                    meta_changed += 1
+            elif _pl_album:
+                _ch = False
+                if str(rec.get("group_title") or "") != _pl_album:
+                    rec["group_title"] = _pl_album
+                    _ch = True
+                if str(rec.get("subalbum") or "") != _pl_album:
+                    rec["subalbum"] = _pl_album
                     _ch = True
                 if _ch:
                     meta_changed += 1
@@ -8402,6 +8756,9 @@ def _reorganize_downloads() -> dict:
                 rec["subalbum"] = _bili_album
             else:
                 rec.pop("subalbum", None)
+        elif _pl_album:
+            rec["group_title"] = _pl_album
+            rec["subalbum"] = _pl_album
         _cv = str(rec.get("cover") or "")
         if _cv.startswith("/api/local-thumb?"):
             try:
@@ -8427,6 +8784,169 @@ def _reorganize_downloads() -> dict:
 def downloads_reorganize():
     """按作者整理下载目录（正在下载的跳过，可以随时再点一次）。"""
     return _reorganize_downloads()
+
+
+_PLAYLIST_SYNC_LOCK = asyncio.Lock()
+_PLAYLIST_META_FLAG = DATA_DIR / "playlist_meta_v1.flag"
+
+
+async def _sync_download_playlists() -> dict:
+    """把已有下载按网页播放清单归到一起（幂等）。
+
+    旧记录里没有清单标题/ID，只能从详情页补；同一个清单里只要有一集的旧目录
+    已经是合集名（或用户改过名），优先沿用它，否则用站点清单标题。
+    只采纳成员多于 1 的清单，避免把单支作品从作者合集里拆出来。
+    """
+    async with _PLAYLIST_SYNC_LOCK:
+        rows: list[tuple[dict, Path, str]] = []
+        for rec in list(_state["downloads"]):
+            p = Path(str(rec.get("path") or ""))
+            if not p.is_file():
+                continue
+            prog = _progress.get(str(p)) or {}
+            if prog.get("status") in ("queued", "downloading", "paused"):
+                continue
+            if _PART_RE.search(p.name) or _PART_KIND_RE.match(str(rec.get("kind") or "")):
+                continue
+            if _genre_label(str(rec.get("genre") or "")) == LINK_GENRE:
+                continue
+            code = str(rec.get("code") or "").strip()
+            if not code.isdigit():
+                continue
+            rows.append((rec, p, code))
+        if not rows:
+            return {"ok": True, "seeds": 0, "fetched": 0, "matched_records": 0,
+                    "updated_fields": 0, "moved": 0, "skipped_no_playlist": 0, "failed": []}
+        by_code: dict[str, list[tuple[dict, Path]]] = {}
+        for rec, p, code in rows:
+            by_code.setdefault(code, []).append((rec, p))
+        # 种子：每个旧的 subalbum 文件夹取一个代表 + 系列类型里所有还没分组过的记录
+        seeds: set[str] = set()
+        by_dir: dict[tuple[str, str], str] = {}
+        for rec, p, code in rows:
+            if rec.get("subalbum") or rec.get("subfolder"):
+                by_dir.setdefault((_safe_name(str(rec.get("genre") or ""), 40), str(p.parent)), code)
+        seeds.update(by_dir.values())
+        for rec, p, code in rows:
+            if not (rec.get("subalbum") or rec.get("subfolder")) and _genre_label(str(rec.get("genre") or "")) in _SERIES_GENRES:
+                seeds.add(code)
+        sem = asyncio.Semaphore(3)
+
+        async def _one(code: str):
+            async with sem:
+                for attempt in range(3):
+                    try:
+                        html = await fetch("watch", params={"v": code}, rescue=False, timeout=18, hedge=True)
+                        v = parse_video(html, code, urljoin(_state["base"], f"watch?v={code}"))
+                        members = list(dict.fromkeys(
+                            str(x.get("code") or "") for x in (v.playlist or [])
+                            if str(x.get("code") or "").isdigit()))
+                        if v.playlist_title and len(members) > 1:
+                            return code, v.playlist_id, v.playlist_title, members, "ok"
+                        # 单支作品本来就没有播放清单：这不算抓取失败
+                        return code, "", "", [], "no_playlist"
+                    except Exception:
+                        if attempt < 2:
+                            await asyncio.sleep(0.8 * (attempt + 1))
+                return code, "", "", [], "error"
+
+        results = await asyncio.gather(*(_one(c) for c in sorted(seeds)))
+        meta: dict[str, tuple[str, str]] = {}
+        for _seed, pid, title, members, _state_name in results:
+            if not title:
+                continue
+            for mc in members:
+                if mc in by_code:
+                    meta[mc] = (pid, title)
+        # 每个清单组沿用已有文件夹名（用户改过的 group_title 优先，其次旧 subalbum）
+        weights: dict[str, dict[str, int]] = {}
+        for code, (pid, title) in meta.items():
+            gkey = pid or ("t:" + title)
+            for rec, _p in by_code.get(code, []):
+                kind = str(rec.get("genre") or "")
+                author = _safe_name(_who_only(rec.get("author")), 80)
+                for raw, wt in ((str(rec.get("group_title") or ""), 3),
+                                (str(rec.get("subalbum") or ""), 2),
+                                (str(rec.get("subfolder") or ""), 2)):
+                    val = _safe_name(raw, 80)
+                    if not val or val in ("未归类", kind) or val == author:
+                        continue
+                    if _pl_generic_name(val) and not rec.get("renamed"):
+                        continue
+                    w = weights.setdefault(gkey, {})
+                    w[val] = w.get(val, 0) + wt
+        chosen = {gkey: max(w, key=w.get) for gkey, w in weights.items()}
+        # 同一个网页清单统一采用组内多数类型；否则页面按 genre+folder 分组，
+        # 同清单混了类型仍会被拆成两组。
+        kind_votes: dict[str, dict[str, int]] = {}
+        for rec, _p, code in rows:
+            mt = meta.get(code)
+            if not mt:
+                continue
+            pid, title = mt
+            gk = pid or ("t:" + title)
+            k = _safe_name(str(rec.get("genre") or ""), 40) or "未分类"
+            kv = kind_votes.setdefault(gk, {})
+            kv[k] = kv.get(k, 0) + 1
+        group_kind = {gk: max(kv, key=kv.get) for gk, kv in kind_votes.items()}
+        changed = 0
+        matched = 0
+        for rec, _p, code in rows:
+            mt = meta.get(code)
+            if not mt:
+                continue
+            pid, title = mt
+            gk = pid or ("t:" + title)
+            gt = chosen.get(gk) or title
+            matched += 1
+            for k, val in (("playlist_id", pid), ("playlist_title", title), ("group_title", gt)):
+                if val and str(rec.get(k) or "") != val:
+                    rec[k] = val
+                    changed += 1
+            kind = group_kind.get(gk)
+            if kind and str(rec.get("genre") or "") != kind:
+                rec["genre"] = kind
+                changed += 1
+        if changed:
+            save_state()
+        reorg = _reorganize_downloads() if changed else {"moved": 0, "skipped": 0}
+        _DL_API_CACHE["data"] = None
+        skipped_no_playlist = sum(1 for _s, _p, _t, _m, st in results if st == "no_playlist")
+        failed = [seed for seed, _pid, title, _members, st in results if not title and st != "no_playlist"]
+        if not failed:
+            try:
+                _PLAYLIST_META_FLAG.write_text(json.dumps({
+                    "at": time.time(), "seeds": len(seeds),
+                    "skipped_no_playlist": skipped_no_playlist,
+                }, ensure_ascii=False), "utf-8")
+            except OSError:
+                pass
+        return {"ok": True, "seeds": len(seeds),
+                "fetched": sum(1 for _s, _p, t, _m, _st in results if t),
+                "matched_records": matched, "updated_fields": changed,
+                "moved": reorg.get("moved", 0), "skipped_no_playlist": skipped_no_playlist,
+                "failed": failed}
+
+
+@app.post("/api/downloads/sync-playlists")
+async def downloads_sync_playlists():
+    """补全旧下载的播放清单归属并归到一起（可重复调用）。"""
+    return await _sync_download_playlists()
+
+
+@app.on_event("startup")
+async def _startup_sync_playlist_meta():
+    """首次升级后后台补一次旧的清单归属，不挡界面启动。"""
+    if _PLAYLIST_META_FLAG.exists():
+        return
+
+    async def _run():
+        try:
+            await _sync_download_playlists()
+        except Exception as exc:
+            _say(f"清单归属补齐失败：{exc}")
+
+    asyncio.create_task(_run())
 
 
 
@@ -8626,7 +9146,11 @@ def downloads_rename_group(body: dict[str, Any]):
                 _progress[str(tgt)] = _progress.pop(old)
     for d in recs:
         d["genre"] = kind
-        d["author"] = new
+        if d.get("playlist_id") or d.get("playlist_title"):
+            # 清单文件夹改名不等于改作者：作者保持原样，清单组名跟着改
+            d["group_title"] = new
+        else:
+            d["author"] = new
         d["renamed"] = True
     # 顺手把旧目录链里剩下的空目录收掉
     for cur in [old_top, *sorted({Path(str(d.get("path") or "")).parent for d in recs}, key=lambda p: -len(p.parts))]:
@@ -9077,6 +9601,102 @@ def _dl_by_path(raw: str) -> dict[str, Any] | None:
     return None
 
 
+_PL_GENRE_TITLES = {
+    "3d": "3D", "2d": "2D", "2.5d": "2.5D",
+    "里番": "里番", "泡面番": "泡面番",
+    "motionanime": "Motion Anime", "ai生成": "AI生成",
+    "mmd": "MMD", "cosplay": "Cosplay", "新番预告": "新番预告",
+}
+
+
+def _pl_label_key(raw: str) -> str:
+    """清单名 / 类型 / 标签的归一化键：3DCG 与 3D，2D動畫 与 2d 视为同一类。"""
+    s = unicodedata.normalize("NFKC", str(raw or "")).strip().lower()
+    s = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", s)
+    for suf in ("动画", "動畫", "动漫", "動漫"):
+        if s.endswith(suf) and len(s) > len(suf):
+            s = s[:-len(suf)]
+            break
+    return {
+        "3dcg": "3d", "3d": "3d",
+        "2dcg": "2d", "2d": "2d",
+        "25d": "2.5d", "2.5d": "2.5d",
+        "裏番": "里番", "里番": "里番",
+        "ai": "ai生成", "ai生成": "ai生成",
+    }.get(s, s)
+
+
+def _auto_collect_download(path: str) -> list[str]:
+    """站点视频下载成功后，按类型和标签自动加入本机对应的分类标签清单。"""
+    try:
+        d = _dl_by_path(str(path))
+        code = str((d or {}).get("code") or "").strip()
+        if not code:
+            return []
+        title = str((d or {}).get("title") or (d or {}).get("name") or code)
+        cover = str((d or {}).get("cover") or "")
+        author = str((d or {}).get("author") or "")
+        genre = str((d or {}).get("genre") or "")
+        tags = (d or {}).get("tags") or []
+        if not isinstance(tags, (list, tuple, set)):
+            tags = []
+        target_keys: set[str] = set()
+        gk = _pl_label_key(genre)
+        if gk:
+            target_keys.add(gk)
+        for tag in tags:
+            k = _pl_label_key(str(tag))
+            if k:
+                target_keys.add(k)
+        if not target_keys:
+            return []
+        loc = _loc()
+        playlists = loc.setdefault("playlists", [])
+        matched = [p for p in playlists
+                   if isinstance(p, dict) and _pl_label_key(str(p.get("title") or "")) in target_keys]
+        changed = False
+        has_genre_list = any(
+            _pl_label_key(str(p.get("title") or "")) == gk
+            for p in playlists if isinstance(p, dict)
+        )
+        gname = _PL_GENRE_TITLES.get(gk)
+        if not matched and not gname:
+            return []
+        if gname and not has_genre_list:
+            seed = int(time.time() * 1000)
+            used = {str(p.get("id")) for p in playlists if isinstance(p, dict)}
+            lid = "L" + str(seed)[-10:]
+            n = 1
+            while lid in used:
+                lid = "L" + str(seed + n)[-10:]
+                n += 1
+            newp = {"id": lid, "title": gname, "description": "下载时自动归档",
+                    "items": [], "at": time.time()}
+            playlists.append(newp)
+            matched.append(newp)
+            changed = True
+        added: list[str] = []
+        for p in matched:
+            items = [str(c) for c in (p.get("items") or []) if str(c).strip()]
+            if code not in items:
+                items.insert(0, code)
+                added.append(str(p.get("title") or "清单"))
+                changed = True
+            p["items"] = items
+        lib = loc.setdefault("lib", {})
+        if isinstance(lib, dict) and not isinstance(lib.get(code), dict):
+            lib[code] = {"title": title, "cover": cover, "duration": "",
+                         "views": "", "artist": author,
+                         "genre": _genre_label(genre) or genre, "at": time.time()}
+            changed = True
+        if changed:
+            save_state()
+        return added
+    except Exception as exc:
+        _say(f"自动加入分类清单失败 {path}: {exc!r}")
+        return []
+
+
 def _tag_family_map() -> dict[str, set[str]]:
     """标签别名族：官方标签的 value / label 互为别名（無碼 ↔ 无码），
     下载视频里存的是页面原样的写法，合集里存的是目录里的写法，两边要靠这一层对齐。"""
@@ -9158,30 +9778,22 @@ def _auto_tag_colls_backfill() -> int:
     return created
 
 
-def _tag_coll_items(coll: dict[str, Any]) -> list[dict[str, Any]]:
+def _tag_coll_items(coll: dict[str, Any], ctx: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
     want = [str(x) for x in (coll.get("tags") or []) if str(x).strip()]
-    fam = _tag_family_map()
-    want_sets = [fam.get(w, {w}) | {w} for w in want]
     pinned = set(str(x) for x in (coll.get("pinned") or []) if str(x).strip())
     excluded = set(str(x) for x in (coll.get("excluded") or []) if str(x).strip())
+    records = (ctx or _tag_coll_context())["records"]
     out: list[dict[str, Any]] = []
-    for d in _state["downloads"]:
-        path = str(d.get("path") or "")
-        if not path or path in excluded:
+    for rec in records:
+        path = rec["_path"]
+        if path in excluded:
             continue
-        tags = set(str(x) for x in (d.get("tags") or []) if str(x).strip())
         # 交集判定：每个绑定的标签都要有（别名族里任意一种写法都算命中）
-        hit = bool(want_sets) and all(tags & ws for ws in want_sets)
+        hit = bool(want) and all(w in rec["_expanded"] for w in want)
         if path in pinned or hit:
-            nm = d.get("name") or Path(path).name
-            out.append({"path": path, "name": nm,
-                        "title": d.get("title") or nm or Path(path).stem,
-                        "cover": d.get("cover") or "", "code": d.get("code") or "",
-                        "genre": d.get("genre") or "", "author": d.get("author") or "",
-                        "quality": d.get("quality") or "",
-                        "size": int(d.get("size") or 0), "status": d.get("status") or "done",
-                        "exists": Path(path).is_file(),
-                        "tags": sorted(tags), "manual": path in pinned})
+            item = {k: v for k, v in rec.items() if not k.startswith("_")}
+            item["manual"] = path in pinned
+            out.append(item)
     out.sort(key=lambda x: x["title"])
     return out
 
@@ -9257,21 +9869,59 @@ async def download_tags_set(body: dict[str, Any]):
             "labels": [tag_label(t) for t in tags]}
 
 
+def _tag_coll_context() -> dict[str, Any]:
+    """标签合集接口一次请求共用：下载记录只规范化一次，标签族只展开一次，文件存在性只查一次。
+
+    以前每个合集都从 636 条下载记录重新拆标签并重读官方标签库，532 个合集就是几十万次
+    重复工作，接口卡住 1.3 秒，点击后还会把主线程整体堵住。这里预计算为只读快照，成员
+    判定仍沿用原来的别名族交集规则。
+    """
+    fam = _tag_family_map()
+    records: list[dict[str, Any]] = []
+    for d in _state.get("downloads") or []:
+        path = str(d.get("path") or "")
+        if not path:
+            continue
+        tags = {str(x).strip() for x in (d.get("tags") or []) if str(x).strip()}
+        expanded = set(tags)
+        for t in tags:
+            ws = fam.get(t)
+            if ws:
+                expanded.update(ws)
+        nm = d.get("name") or Path(path).name
+        records.append({
+            "_path": path, "_expanded": expanded,
+            "path": path, "name": nm,
+            "title": d.get("title") or nm or Path(path).stem,
+            "cover": d.get("cover") or "", "code": d.get("code") or "",
+            "genre": d.get("genre") or "", "author": d.get("author") or "",
+            "quality": d.get("quality") or "",
+            "size": int(d.get("size") or 0), "status": d.get("status") or "done",
+            "exists": Path(path).is_file(),
+            "tags": sorted(tags),
+        })
+    return {"records": records}
+
+
 @app.get("/api/tag-colls")
-async def tag_colls_list():
+def tag_colls_list():
     """标签本地合集 + 每个合集当前的成员（从下载库现算，不另存一份）。"""
     try:
         _auto_tag_colls_backfill()
     except Exception as exc:
         _say(f"自动标签合集回填失败：{exc}")
+    ctx = _tag_coll_context()
     out = []
     for c in _tag_colls():
-        items = _tag_coll_items(c)
+        items = _tag_coll_items(c, ctx)
         out.append({"id": c.get("id") or "", "name": c.get("name") or "未命名合集",
                     "tags": c.get("tags") or [], "at": c.get("at") or 0,
                     "auto": bool(c.get("auto") or False),
                     "count": len(items), "items": items})
-    return {"colls": out}
+    # 直接返回紧凑 JSON，绕过 FastAPI 对大嵌套 dict 的逐字段编码；这是纯界面读取接口，
+    # 不需要经过响应模型。数据不变时内容完全等价，前端照样按 JSON 解析。
+    body = json.dumps({"colls": out}, ensure_ascii=False, separators=(",", ":"))
+    return Response(content=body, media_type="application/json")
 
 
 @app.post("/api/tag-colls")
@@ -9928,6 +10578,7 @@ def _quiet_log() -> None:
 
 WIN_STATE_FILE = DATA_DIR / "window.json"
 _WIN: dict[str, Any] = {}
+_TRAY_TITLE = "Han1meViewer PC"
 
 
 def _native_available() -> bool:
@@ -9940,7 +10591,7 @@ def _native_available() -> bool:
 
 
 def _busy_downloads() -> int:
-    """还在排队/在下的任务数（关窗口前要问一句）。"""
+    """还在排队/在下的任务数（从托盘彻底退出前要问一句）。"""
     fake = os.environ.get("HAN1ME_PC_FAKE_BUSY", "").strip()
     if fake.isdigit():
         return int(fake)
@@ -10070,24 +10721,215 @@ def _window_limits() -> tuple[int, int]:
 
 
 def _confirm_exit_with_downloads(n: int) -> bool:
-    """关窗时还有任务在跑：问一句，是=现在退出（下载中断），否=先不关。
+    """彻底退出时还有任务在跑：问一句，是=现在退出（下载中断），否=继续留在托盘。
 
-    关窗等于结束整个程序：窗口、内置服务、下载队列一起没，没有「收进后台」这一说。
+    普通点关闭按钮只是把窗口藏到系统托盘，不会走这里；只有托盘菜单里的「退出」或
+    系统关机/结束任务才会真正结束整个程序：窗口、内置服务、下载队列一起没。
     """
     try:
         import ctypes
 
         msg = (
             f"还有 {n} 个任务在下载。\n\n"
-            "关掉窗口会把它们全部中断。\n"
+            "退出程序会把它们全部中断。\n"
             "「是」  现在退出\n"
-            "「否」  先不关，回去看看"
+            "「否」  不退出，留在系统托盘继续下载"
         )
         # 走统一的 _msg_box：它会自己抢焦点、置顶，不会缩在主窗口后面
         flags = 0x00000004 | 0x00000030            # YESNO | 警告图标
         return _msg_box(msg, "Han1meViewer PC", flags) == 6
     except Exception:
         return True
+
+
+def _tray_show_window(win: Any = None) -> bool:
+    """从托盘（或重复启动）把主窗口恢复、还原并提到前台。"""
+    win = win or _WIN.get("win")
+    if win is None:
+        return False
+    try:
+        win.show()
+        # 只有确实最小化到任务栏时才 restore：最大化后收进托盘再打开，仍保持最大化。
+        try:
+            import ctypes
+            hwnd = _app_hwnd(_TRAY_TITLE)
+            if hwnd and ctypes.windll.user32.IsIconic(hwnd):
+                win.restore()
+        except Exception:
+            pass
+        _focus_app_window(_TRAY_TITLE)
+        _WIN["hidden_in_tray"] = False
+        return True
+    except Exception as exc:
+        _say(f"从托盘恢复窗口失败：{exc}")
+        return False
+
+
+def _tray_hide_to_tray(win: Any = None) -> bool:
+    """把主窗口藏到系统托盘；内置服务、播放与下载都继续在后台运行。"""
+    win = win or _WIN.get("win")
+    if win is None:
+        return False
+    _win_state_save(win)
+    try:
+        win.hide()
+    except Exception as exc:
+        _say(f"收进系统托盘失败：{exc}")
+        return False
+    _WIN["hidden_in_tray"] = True
+    _say("窗口已收进系统托盘（程序、服务与下载在后台继续）")
+    # 第一次只提示一次，之后安静待在托盘，不再反复打扰。
+    if not _WIN.get("tray_tip_shown"):
+        tray = _WIN.get("tray")
+        if tray is not None:
+            try:
+                from System.Windows.Forms import ToolTipIcon
+                tray.ShowBalloonTip(
+                    2600,
+                    "Han1meViewer 还在后台",
+                    "点托盘图标恢复窗口；右键托盘图标可彻底退出。",
+                    ToolTipIcon.Info,
+                )
+                _WIN["tray_tip_shown"] = True
+            except Exception:
+                pass
+    return True
+
+
+def _tray_exit_app(win: Any = None) -> bool:
+    """托盘菜单「退出」的唯一入口：允许真正关窗退出。"""
+    win = win or _WIN.get("win")
+    if win is None:
+        return False
+    _WIN["tray_exit"] = True
+    try:
+        win.destroy()
+        return True
+    except Exception as exc:
+        _WIN["tray_exit"] = False
+        _say(f"从托盘退出失败：{exc}")
+        return False
+
+
+def _install_tray_icon(win: Any) -> bool:
+    """在 WinForms UI 线程安装系统托盘图标（复用内置的 pythonnet，无需额外依赖）。"""
+    if os.name != "nt" or _WIN.get("tray") is not None:
+        return _WIN.get("tray") is not None
+    ico_path = STATIC_DIR / "icon-h.ico"
+    if not ico_path.exists():
+        _say("系统托盘未建立：找不到 static/icon-h.ico")
+        return False
+    import clr
+    clr.AddReference("System.Windows.Forms")
+    clr.AddReference("System.Drawing")
+    from System.Drawing import Icon
+    from System.Windows.Forms import (
+        ContextMenuStrip, MouseButtons, NotifyIcon, ToolStripMenuItem, ToolStripSeparator,
+    )
+
+    tray = NotifyIcon()
+    tray_icon = Icon(str(ico_path))
+    tray.Icon = tray_icon
+    tray.Text = _TRAY_TITLE
+    tray.Visible = False
+    menu = ContextMenuStrip()
+    show_item = ToolStripMenuItem("显示主窗口")
+    quit_item = ToolStripMenuItem("退出 Han1meViewer")
+
+    def _on_show(_sender: Any, _args: Any) -> None:
+        _tray_show_window(win)
+
+    def _on_quit(_sender: Any, _args: Any) -> None:
+        _tray_exit_app(win)
+
+    def _on_mouse_click(_sender: Any, args: Any) -> None:
+        try:
+            if args.Button == MouseButtons.Left:
+                _tray_show_window(win)
+        except Exception as exc:
+            _say(f"托盘点击处理失败：{exc}")
+
+    show_item.Click += _on_show
+    quit_item.Click += _on_quit
+    menu.Items.Add(show_item)
+    menu.Items.Add(ToolStripSeparator())
+    menu.Items.Add(quit_item)
+    tray.ContextMenuStrip = menu
+    tray.MouseClick += _on_mouse_click
+    _WIN["tray"] = tray
+    _WIN["tray_icon"] = tray_icon
+    _WIN["tray_menu"] = menu
+    _WIN["tray_show_item"] = show_item
+    _WIN["tray_quit_item"] = quit_item
+    # 让 .NET 事件和菜单项在本次进程生命周期内一直有 Python 引用，不能被回收。
+    _WIN["tray_handlers"] = (_on_show, _on_quit, _on_mouse_click)
+    tray.Visible = True
+
+    # pywebview 的 closing 回调不带原因：再挂一个后置 FormClosing 处理，确保
+    # Windows 关机/注销/任务管理器关闭能直接放行，不会被「藏到托盘」拦住。
+    form = getattr(win, "native", None)
+    if form is not None and not _WIN.get("tray_form_watch"):
+        def _after_form_closing(_sender: Any, args: Any) -> None:
+            try:
+                from System.Windows.Forms import CloseReason
+                if args.CloseReason in (
+                    CloseReason.WindowsShutDown,
+                    CloseReason.TaskManagerClosing,
+                    CloseReason.ApplicationExitCall,
+                ):
+                    _WIN["tray_exit"] = True
+                    args.Cancel = False
+            except Exception:
+                pass
+        form.FormClosing += _after_form_closing
+        _WIN["tray_form_watch"] = _after_form_closing
+
+    _say("系统托盘已就绪：左键恢复窗口，右键可显示主窗口或彻底退出")
+    return True
+
+
+def _schedule_tray_icon(win: Any) -> None:
+    """把托盘安装切回 WinForms UI 线程（shown 回调本身在后台线程）。"""
+    form = getattr(win, "native", None)
+    if form is None:
+        return
+
+    def _ui_install() -> None:
+        try:
+            _install_tray_icon(win)
+        except Exception as exc:
+            _say(f"系统托盘初始化失败：{exc}")
+
+    try:
+        from System import Action
+        if getattr(form, "InvokeRequired", False):
+            form.BeginInvoke(Action(_ui_install))
+        else:
+            _ui_install()
+    except Exception as exc:
+        _say(f"系统托盘调度失败：{exc}")
+
+
+def _dispose_tray_icon() -> None:
+    """真正退出前把托盘图标摘掉，避免残留到鼠标划过才消失。"""
+    tray = _WIN.pop("tray", None)
+    if tray is not None:
+        try:
+            tray.Visible = False
+        except Exception:
+            pass
+        try:
+            tray.Dispose()
+        except Exception:
+            pass
+    tray_icon = _WIN.pop("tray_icon", None)
+    if tray_icon is not None:
+        try:
+            tray_icon.Dispose()
+        except Exception:
+            pass
+    for key in ("tray_menu", "tray_show_item", "tray_quit_item", "tray_handlers", "tray_form_watch"):
+        _WIN.pop(key, None)
 
 
 class _WinApi:
@@ -10196,22 +11038,31 @@ def _run_native_window(url: str, port: int) -> None:
     api = _WinApi()
     win = webview.create_window("Han1meViewer PC", url, js_api=api, **kwargs)
     _WIN["win"] = win
+    _WIN["tray_exit"] = False
+    _WIN["hidden_in_tray"] = False
 
     def _on_shown() -> None:
         _apply_win_icon()
         import threading
         threading.Timer(0.6, _apply_win_icon).start()
         _focus_app_window("Han1meViewer PC")
+        _schedule_tray_icon(win)
 
     def _on_closing() -> Any:
+        # 点标题栏 X / Alt+F4：只收进托盘，程序、服务和后台下载全部继续。
+        # 只有托盘菜单「退出」、Windows 关机/注销、任务管理器关闭才真正结束进程。
+        if not _WIN.get("tray_exit") and _WIN.get("tray") is not None:
+            _tray_hide_to_tray(win)
+            return False
         n = _busy_downloads()
         _win_state_save(win)
         if not n:
             return None
         if _confirm_exit_with_downloads(n):
-            _say(f"关窗：中断 {n} 个下载任务，进程退出")
+            _say(f"退出：中断 {n} 个下载任务，进程退出")
             return None
-        _say("关窗被取消：还有任务在下载")
+        _WIN["tray_exit"] = False
+        _say("退出被取消：还有任务在下载，继续留在系统托盘")
         return False               # 取消关闭，窗口留着
 
     win.events.shown += _on_shown
@@ -10254,6 +11105,7 @@ def _run_native_window(url: str, port: int) -> None:
         storage_path=str(storage),
         icon=str(STATIC_DIR / "icon-h.ico") if (STATIC_DIR / "icon-h.ico").exists() else None,
     )
+    _dispose_tray_icon()
     _say("窗口已关闭，进程退出")
     try:
         sys.stdout.flush()
@@ -10287,16 +11139,9 @@ def api_window_show() -> dict[str, Any]:
     win = _WIN.get("win")
     if win is None:
         return {"ok": False, "native": False}
-    try:
-        win.show()
-        try:
-            win.restore()
-        except Exception:
-            pass
-        _focus_app_window("Han1meViewer PC")
-    except Exception as exc:
-        return {"ok": False, "native": True, "error": str(exc)}
-    return {"ok": True, "native": True}
+    if _tray_show_window(win):
+        return {"ok": True, "native": True}
+    return {"ok": False, "native": True, "error": "显示主窗口失败"}
 
 def _msg_box(text: str, title: str = "Han1meViewer PC", flags: int = 0x00000004) -> int:
     """弹一个原生消息框（YESNO 时返回 6=是 7=否；失败返回 0）。
@@ -10421,14 +11266,16 @@ def main() -> None:
     except Exception as _exc:
         _say(f"重复记录清理失败：{_exc}")
 
-    # 已经在跑：先问一句要不要多开，默认不开、只把原窗口叫出来
+    # 已经在跑：默认静默把后台原窗口叫回前台，不再弹「要不要多开」。
+    # 只有显式带 --multi（或 HAN1ME_PC_MULTI=1）才弹框询问另开独立实例。
     if _port_busy(port):
         if _alive(url):
             _say(f"已经在运行：{url}")
             if not want_window:
                 return
-            if not _ask_start_another(url):
-                _say("用户选择不多开，把原窗口叫出来")
+            want_multi = "--multi" in sys.argv or os.environ.get("HAN1ME_PC_MULTI") == "1"
+            if not want_multi or not _ask_start_another(url):
+                _say("把原窗口叫到前面" if not want_multi else "用户选择不多开，把原窗口叫出来")
                 if not _request_native_show(url):
                     _open_window(win_url, wait=True)
                 return

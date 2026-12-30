@@ -980,6 +980,11 @@ html[data-theme="light"] .dl-tile-vsw button.on { background: var(--accent); bor
 
 .dl-card { background:var(--panel); border:1px solid #262626; border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
 
+/* 下载库大时一次切换就有上百张卡片：离屏卡片先跳过排版和绘制，滚到附近再补齐。
+   记住上次实际高度（auto），避免滚到新卡片时页面上下跳动。 */
+.dl-tiles > .dl-card { content-visibility:auto; contain-intrinsic-size:auto 340px; }
+.dl-rows > .dl-card.dl-row { content-visibility:auto; contain-intrinsic-size:auto 76px; }
+
 .dl-card.bad { border-color:#5a2530; }
 
 .dl-thumb { position:relative; aspect-ratio:16/9; background:#101010; overflow:hidden; cursor:pointer; }
@@ -4256,11 +4261,17 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tc-picks.both-shut .tcf-col.col-shut:first-child { grid-column: 1; grid-row: 1; }
 .tcf-tagcols.both-shut .tcf-col.col-shut:last-child,
 .tc-picks.both-shut .tcf-col.col-shut:last-child { grid-column: 1; grid-row: 2; }
-.tcf-tagcols .tcf-col:not(.col-shut) .tcf-pick { max-height: 240px; }
+/* 窗口较矮时两栏标签一起收一点高度，保证整块标签筛选仍留在当前窗口里，各自在栏内滚动 */
+.tcf-tagcols .tcf-col:not(.col-shut) .tcf-pick {
+  max-height: clamp(120px, calc((var(--vh, 100vh) - 428px) / 2), 240px); }
 .tc-picks .tcf-col:not(.col-shut) .tc-pick { max-height: 240px; }
-/* 标签筛选页：左右两列等高，结果多了在栏内自己滚，不留半截空背景 */
+/* 标签筛选页：结果栏跟着实际内容收高度，只有内容超出上限时才在栏内滚动；
+   不再让右栏把空的结果栏一起撑高，避免少量结果下面留一大块空白 */
 .tcf-tagcols > .tcf-col:first-child .tc-pick { border-right: 0; padding-right: 0; }
-.tcf-results { min-height: 80px; max-height: none; overflow: auto; margin-top: 8px; padding-right: 6px; }
+.tcf-results:not(.empty) { align-self: start; }
+.tcf-results { min-height: 80px; max-height: clamp(240px, calc(var(--vh, 100vh) - 280px), 760px);
+  overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain;
+  margin-top: 8px; padding-right: 6px; }
 /* 没选标签 / 没有命中时：结果区撑成和右边标签栏一样高，虚线框 + 居中提示，不留一块空背景 */
 .tcf-results.empty { max-height: none; box-sizing: border-box; overflow: hidden !important;
   border: 3px dashed rgba(150,150,150,.5); background: rgba(10,10,10,.28);
@@ -4279,6 +4290,10 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
 .tc-tiles .dl-tile-vsw { flex-wrap: nowrap; }
 .tc-tile { text-align: left; }
+/* 合集外层动辄几百组，离屏的直接跳过布局与绘制；实际尺寸见过一次后由浏览器记住 */
+.tc-tiles > .tc-tile { content-visibility: auto; contain-intrinsic-size: auto 313px; }
+/* 外层列表的组高度由 tc-group-body 的等高占位控制；不再对整组跳过布局，否则占位高度会被 460px 固有尺寸盖掉 */
+.tc-group-body .dl-rows > .dl-card.dl-row { content-visibility: visible; }
 .tc-tile .dl-tile-name { text-align: left; }
 .tc-tile .dl-tile-sub { text-align: left; }
 .tc-tile .dl-tile-vsw { justify-content: flex-start; }
@@ -4306,6 +4321,7 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 .tc-detail-hd .dl-who-big { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   max-width: min(52%, 720px); }
 .tc-detail .tc-bind { margin: 0 0 12px; }
+.tc-detail .tc-detail-types { margin: 0 0 12px; }
 .tc-colledit:empty { display: none; }
 .tc-colledit { margin: 0 0 14px; }
 .tc-colledit .tc-pick { max-height: 190px; }
@@ -4319,6 +4335,13 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-viewsw button { padding: 3px 10px; font-size: 12px; border: 1px solid rgba(128,128,128,.4);
   background: rgba(128,128,128,.1); color: inherit; border-radius: 6px; cursor: pointer; }
 .tcf-viewsw button.on { background: #2a6cff; color: #fff; border-color: #2a6cff; }
+/* 结果栏拉窄时工具条正常换行，不把按钮挤成竖排单字；结果栏变矮时只在栏内纵向滚动 */
+.tcf-results .tcf-viewsw { display: flex; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; }
+.tcf-results .tcf-viewsw > button { flex: 0 0 auto; white-space: nowrap; }
+.tcf-results .tcf-viewsw .tcf-selbar { flex: 1 1 auto; min-width: 0; margin-left: 0; }
+.tcf-results .tcf-viewsw .tcf-playall { flex: 0 0 auto; white-space: nowrap; }
+/* 勾选提示始终保留同一段文字和数字位宽，避免 0→1 个时工具条重新折行把结果卡片顶动 */
+#tcfSelCnt #tcfSelNum { display: inline-block; min-width: 3ch; text-align: center; }
 .tcf-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
 .tcf-tile { cursor: pointer; }
 .tcf-thumb { aspect-ratio: 16/9; background: rgba(128,128,128,.15); border-radius: 6px; overflow: hidden;
@@ -4327,7 +4350,7 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
 .tcf-list { display: flex; flex-direction: column; gap: 6px; }
 .tcf-row { display: flex; align-items: center; gap: 8px; padding: 5px; border: 1px solid rgba(128,128,128,.2);
-  border-radius: 8px; font-size: 12px; }
+  border-radius: 8px; font-size: 12px; cursor: pointer; }
 .tcf-row .tcf-thumb { width: 60px; flex-shrink: 0; }
 .tcf-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .tcf-info b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4378,7 +4401,8 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
   border: 1px solid rgba(128,128,128,.45); background: rgba(0,0,0,.25); color: inherit; font-size: 12px; }
 .tcf-mk-tags { display: flex; flex-wrap: wrap; gap: 5px; max-height: 92px; overflow-y: auto; }
 .tcf-mk-tags .dl-tagchip { cursor: pointer; }
-@media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
+/* 窄窗口下拖拽保存的行内列宽也要让位给单列堆叠，否则结果栏会被压成很窄的一条 */
+@media (max-width: 1100px) { .tcf-body { grid-template-columns: 1fr !important; } .tcf-splitter { display: none; } .tcf-results { grid-column: 1; grid-row: 1; } .tcf-tagcols { grid-column: 1; grid-row: 2; } }
 @media (max-width: 900px) { .tcf-body, .tc-picks { grid-template-columns: 1fr; } .tcf-body > .tcf-col .tc-pick { border-right: 0; padding-right: 0; } }
 
 /* v410 搜索页筛选栏（原站搜索页那一排控件） */

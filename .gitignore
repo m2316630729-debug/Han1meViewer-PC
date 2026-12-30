@@ -33,3 +33,7 @@ _*.txt
 Thumbs.db
 desktop.ini
 *.log
+
+# ── 本机备份与交接文档 ──
+*.bak*
+HANDOFF.md
