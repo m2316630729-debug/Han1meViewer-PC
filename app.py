@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v484"
+APP_VER = "v485"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -9765,9 +9765,13 @@ TAG_AUTO_BACKFILL_FLAG = DATA_DIR / "tag_colls_auto_v1.flag"
 
 
 def _auto_tag_colls_backfill() -> int:
-    """老下载库一次性回填：给所有带标签的下载记录补上自动标签合集。"""
-    if TAG_AUTO_BACKFILL_FLAG.exists():
-        return 0
+    """按当前下载记录补齐自动标签合集（幂等：已有合集复用，只在新建时写盘）。
+
+    以前靠一次性 flag 只跑一次，碰到「flag 还在但 tag_colls.json 被清掉、
+    或旧版升级上来标签没建合集」就再也不会补，下载记录明明有标签却看不到合集。
+    现在每次读标签合集页都对齐一遍；_ensure_auto_tag_colls 按标签建索引，
+    只在缺标签时才写文件，开销很小。
+    """
     pairs = [(str(d.get("path") or ""), list(d.get("tags") or []))
              for d in (_state.get("downloads") or []) if d.get("tags")]
     created = _ensure_auto_tag_colls(pairs)
@@ -10480,6 +10484,33 @@ def _fit_window(marker: str = "Han1meViewer PC", w: int = 1440, h: int = 900) ->
         pass
 
 
+def _apply_win_icon() -> None:
+    """把任务栏图标固定成红色 H：直接给主窗口发 WM_SETICON。
+
+    原生 WebView2 窗口和 Edge --app= 回退窗口都走这里，后者以前一直显示 Edge 图标。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u.FindWindowW.restype = wintypes.HWND
+        u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        u.LoadImageW.restype = wintypes.HANDLE
+        u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.SendMessageW.restype = wintypes.LPARAM
+        hwnd = _app_hwnd()
+        ico = STATIC_DIR / "icon-h.ico"
+        if not hwnd or not ico.exists():
+            return
+        for cid, sz in ((0, (16, 16)), (1, (256, 256))):
+            h = u.LoadImageW(None, str(ico), 1, sz[0], sz[1], 0x10)  # IMAGE_ICON | LR_LOADFROMFILE
+            if h:
+                u.SendMessageW(hwnd, 0x0080, cid, h)  # WM_SETICON
+    except Exception:
+        pass
+
+
 def _settle_window(seconds: float = 16.0) -> None:
     """等窗口起来 → 还原（父进程从 wscript 继承了 SW_HIDE，窗口常常是最小化的）→ 纠正尺寸。"""
     import ctypes
@@ -10500,6 +10531,9 @@ def _settle_window(seconds: float = 16.0) -> None:
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         if rect.right - rect.left > 900 and rect.bottom - rect.top > 500:
+            _apply_win_icon()
+            import threading
+            threading.Timer(0.6, _apply_win_icon).start()
             _focus_app_window()
             return
 
@@ -10541,6 +10575,11 @@ def _open_window(url: str, wait: bool = False) -> None:
     import threading
 
     threading.Thread(target=_settle_window, daemon=True).start()
+    # Edge 回退窗口不是 pywebview 窗口，关掉它就等于进程退出；这里补上系统托盘，
+    # 让点 X 之后服务、下载继续后台运行，托盘可恢复窗口或彻底退出。
+    if not _WIN.get("win") and os.name == "nt":
+        threading.Thread(target=_edge_tray_loop, args=(url,), daemon=True,
+                         name="edge-tray").start()
 
 
 def _quiet_log() -> None:
@@ -10772,7 +10811,17 @@ def _tray_show_window(win: Any = None) -> bool:
     """从托盘（或重复启动）把主窗口恢复、还原并提到前台。"""
     win = win or _WIN.get("win")
     if win is None:
-        return False
+        # Edge 回退窗口模式：没有 pywebview 对象，直接把 Edge 窗口重新拉起来
+        edge_url = _WIN.get("edge_url")
+        if not edge_url:
+            return False
+        try:
+            _open_window(edge_url)
+            _WIN["hidden_in_tray"] = False
+            return True
+        except Exception as exc:
+            _say(f"从托盘恢复 Edge 窗口失败：{exc}")
+            return False
     try:
         win.show()
         # 只有确实最小化到任务栏时才 restore：最大化后收进托盘再打开，仍保持最大化。
@@ -10838,7 +10887,10 @@ def _tray_exit_app(win: Any = None) -> bool:
 
 
 def _install_tray_icon(win: Any) -> bool:
-    """在 WinForms UI 线程安装系统托盘图标（复用内置的 pythonnet，无需额外依赖）。"""
+    """在 WinForms UI 线程安装系统托盘图标（复用内置的 pythonnet，无需额外依赖）。
+
+    win=None 表示 Edge 回退窗口模式：没有 pywebview 窗口对象，恢复/退出走独立函数。
+    """
     if os.name != "nt" or _WIN.get("tray") is not None:
         return _WIN.get("tray") is not None
     ico_path = STATIC_DIR / "icon-h.ico"
@@ -10866,7 +10918,10 @@ def _install_tray_icon(win: Any) -> bool:
         _tray_show_window(win)
 
     def _on_quit(_sender: Any, _args: Any) -> None:
-        _tray_exit_app(win)
+        if win is None:
+            _tray_exit_edge_app()
+        else:
+            _tray_exit_app(win)
 
     def _on_mouse_click(_sender: Any, args: Any) -> None:
         try:
@@ -10958,6 +11013,40 @@ def _dispose_tray_icon() -> None:
         _WIN.pop(key, None)
 
 
+def _tray_exit_edge_app() -> None:
+    """Edge 回退窗口模式下托盘菜单「退出」：关掉 Edge 窗口并结束整个后台进程。"""
+    try:
+        import ctypes
+        hwnd = _app_hwnd(_TRAY_TITLE)
+        if hwnd:
+            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    except Exception:
+        pass
+    _dispose_tray_icon()
+    _say("从托盘退出（Edge 窗口模式）")
+    os._exit(0)
+
+
+def _edge_tray_loop(url: str) -> None:
+    """Edge 回退窗口没有 pywebview 的 WinForms 消息循环，自己起一个 STA 线程挂托盘。"""
+    if os.name != "nt" or _WIN.get("win") is not None:
+        return
+    _WIN["edge_url"] = url
+    try:
+        import ctypes
+        ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+    except Exception:
+        pass
+    try:
+        import clr
+        clr.AddReference("System.Windows.Forms")
+        from System.Windows.Forms import Application
+        _install_tray_icon(None)
+        Application.Run()
+    except Exception as exc:
+        _say(f"Edge 窗口模式的系统托盘初始化失败：{exc}")
+
+
 class _WinApi:
     """暴露给页面的窗口级 API。
 
@@ -11036,29 +11125,6 @@ def _run_native_window(url: str, port: int) -> None:
     )
     if "x" in geo and "y" in geo:
         kwargs.update(x=geo["x"], y=geo["y"])
-
-    # 任务栏图标固定成红色 H：直接给窗口发 WM_SETICON，并跟 pythonw 快捷方式保持同组
-    def _apply_win_icon() -> None:
-        try:
-            import ctypes
-            from ctypes import wintypes
-            u = ctypes.windll.user32
-            u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-            u.FindWindowW.restype = wintypes.HWND
-            u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-            u.LoadImageW.restype = wintypes.HANDLE
-            u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-            u.SendMessageW.restype = wintypes.LPARAM
-            hwnd = u.FindWindowW(None, "Han1meViewer PC")
-            ico = STATIC_DIR / "icon-h.ico"
-            if not hwnd or not ico.exists():
-                return
-            for cid, sz in ((0, (16, 16)), (1, (256, 256))):
-                h = u.LoadImageW(None, str(ico), 1, sz[0], sz[1], 0x10)  # IMAGE_ICON | LR_LOADFROMFILE
-                if h:
-                    u.SendMessageW(hwnd, 0x0080, cid, h)  # WM_SETICON
-        except Exception:
-            pass
 
     _apply_win_icon()
     api = _WinApi()
@@ -11164,6 +11230,8 @@ def api_window_show() -> dict[str, Any]:
     """把收进后台的原生窗口重新显示出来（重复启动时会打到这）。"""
     win = _WIN.get("win")
     if win is None:
+        if _WIN.get("edge_url") and _tray_show_window(None):
+            return {"ok": True, "native": False}
         return {"ok": False, "native": False}
     if _tray_show_window(win):
         return {"ok": True, "native": True}
@@ -11333,7 +11401,7 @@ def main() -> None:
             _say(f"原生窗口起不来，改用 Edge 窗口：{exc}")
             if _alive(url):
                 import threading
-                _open_window(win_url, wait=True)
+                _open_window(win_url)
                 threading.Event().wait()
     if want_window:
         import threading
