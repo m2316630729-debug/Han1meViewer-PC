@@ -817,6 +817,8 @@ html[data-theme="light"] .pl-pen { background:#ffffffd8; color:#3d3d47; }
 
   padding:5px; gap:4px; min-width:148px;
 
+  max-height:calc(100vh - 16px); max-width:calc(100vw - 16px); overflow-y:auto;
+
   border-radius:9px; border:1px solid #3a3a3a; background:#202020;
 
   box-shadow:0 10px 24px #000000a6;
@@ -824,6 +826,8 @@ html[data-theme="light"] .pl-pen { background:#ffffffd8; color:#3d3d47; }
 }
 
 .dl-vswbox.open .dl-vs-pop { display:flex; flex-direction:column; }
+
+.dl-vswbox.up .dl-vs-pop { top:auto; bottom:calc(100% + 6px); }
 
 .dl-vs-pop button {
 
@@ -4148,8 +4152,14 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
 }
 .dl-tagpop-list { flex: 1; overflow: auto; display: flex; flex-wrap: wrap; gap: 6px;
   align-content: flex-start; min-height: 100px; max-height: 200px; padding: 4px 0; }
-.dl-tagpop-group { flex: 0 0 100%; font-size: 11px; color: var(--muted, #999);
+.dl-tagpop-group { flex: 0 0 100%; display: flex; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--muted, #999);
   margin: 6px 0 0; padding-bottom: 2px; border-bottom: 1px solid rgba(128,128,128,.25); }
+.dl-tagpop-gname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-tagpop-gbtn { flex-shrink: 0; font-size: 11px; padding: 1px 8px; margin-left: auto;
+  border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.12);
+  color: inherit; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.dl-tagpop-gbtn:hover { border-color: #2a6cff; color: #6cf; }
 .dl-tagpop-group small { opacity: .7; font-weight: 400; }
 .dl-tagchip { display: inline-block; padding: 3px 9px; border-radius: 12px; cursor: pointer;
   border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.1); font-size: 12px;

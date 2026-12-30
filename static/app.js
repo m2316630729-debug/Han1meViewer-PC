@@ -4423,8 +4423,57 @@ function commonTitle(list) {
 }
 
 // ── v335：下载视频标签弹框 + 标签本地合集（第三页面）─────────────────────
+// v488：把下面弹出的 .dl-vs-pop 夹回视口：下面放不下就往上翻，太高就限高滚动，太靠边就往里挪
+function _fitDlVsPop(box) {
+  if (!box || !box.classList.contains('open')) return;
+  const pop = box.querySelector('.dl-vs-pop');
+  const tog = box.querySelector('.dl-vs-toggle');
+  if (!pop || !tog) return;
+  box.classList.remove('up');
+  pop.style.maxHeight = '';
+  pop.style.maxWidth = '';
+  pop.style.left = '';
+  pop.style.right = '';
+  const tr = tog.getBoundingClientRect();
+  const br = box.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const gap = 6, margin = 8;
+  const natural = pop.scrollHeight;
+  const below = vh - tr.bottom - gap - margin;
+  const above = tr.top - gap - margin;
+  if (natural > below && above > below) {
+    box.classList.add('up');
+    pop.style.maxHeight = Math.max(72, Math.floor(above)) + 'px';
+  } else {
+    pop.style.maxHeight = Math.max(72, Math.floor(below)) + 'px';
+  }
+  const pr = pop.getBoundingClientRect();
+  let left = pr.left;
+  if (pr.right > vw - margin) left -= (pr.right - (vw - margin));
+  if (left < margin) left = margin;
+  if (pr.width > vw - margin * 2) pop.style.maxWidth = Math.max(80, vw - margin * 2) + 'px';
+  left = Math.min(left, Math.max(margin, vw - margin - pr.width));
+  pop.style.left = Math.round(left - br.left) + 'px';
+  pop.style.right = 'auto';
+}
+function _fitOpenDlVsPops() {
+  document.querySelectorAll('.dl-vswbox.open').forEach(b => _fitDlVsPop(b));
+}
+if (!window.__dlVsFitBound) {
+  window.__dlVsFitBound = true;
+  let fitRaf = 0;
+  const refit = (ev) => {
+    if (ev && ev.target && ev.target.closest && ev.target.closest('.dl-vs-pop')) return;
+    if (fitRaf) return;
+    fitRaf = requestAnimationFrame(() => { fitRaf = 0; _fitOpenDlVsPops(); });
+  };
+  window.addEventListener('resize', refit);
+  document.addEventListener('scroll', refit, true);
+}
 let _dlTagPop = null;
 let _dlTagSeq = 0;
+let _dlTagPopShut = null;
 // 连点打标签按钮时，前一次还在异步读标签库：用序号让它自动作废，并且一次清掉所有残留弹框
 function clearDlTagPops() { document.querySelectorAll('.dl-tagpop').forEach(el => el.remove()); _dlTagPop = null; }
 let _tagLibCache = null;
@@ -4491,16 +4540,35 @@ async function openDlTagPop(x, btn, afterSave) {
     curEl.querySelectorAll('[data-t]').forEach(el => el.onclick = () => { sel = sel.filter(t => t !== el.dataset.t); drawCur(); drawList(); syncRestore(); });
   };
   const drawList = () => {
+    if (!_dlTagPopShut) {
+      try {
+        _dlTagPopShut = {
+          of: localStorage.getItem('dlTagPopOf') === '1',
+          ex: localStorage.getItem('dlTagPopEx') === '1',
+        };
+      } catch (e) { _dlTagPopShut = { of: false, ex: false }; }
+    }
     const kw = (pop.querySelector('.dl-tagpop-search').value || '').trim().toLowerCase();
     const hit = t => !kw || String(t.label || t.value).toLowerCase().includes(kw) || String(t.value).toLowerCase().includes(kw);
     const offic = allTags.filter(hit);
     const extra = extraTags.filter(hit);
     const chip = t => `<span class="dl-tagchip${sel.includes(t.value) ? ' on' : ''}" data-v="${esc(t.value)}">${esc(t.label || t.value)}</span>`;
+    const group = (k, title, sub, arr) => {
+      const shut = !!_dlTagPopShut[k];
+      return `<div class="dl-tagpop-group${shut ? ' shut' : ''}"><span class="dl-tagpop-gname">${title}${sub ? ` <small>${sub}</small>` : ''}</span><button type="button" class="dl-tagpop-gbtn" data-popgrp="${k}" title="${shut ? '展开这组标签' : '收起这组标签'}">${shut ? '▼ 展开' : '▲ 收起'}</button></div>`
+        + (shut ? '' : arr.map(chip).join(''));
+    };
     const parts = [];
-    if (offic.length) parts.push(`<div class="dl-tagpop-group">🏷 官方标签</div>${offic.map(chip).join('')}`);
-    if (extra.length) parts.push(`<div class="dl-tagpop-group">📺 非官方标签 <small>来自下载视频</small></div>${extra.map(chip).join('')}`);
+    if (offic.length) parts.push(group('of', '🏷 官方标签', '', offic));
+    if (extra.length) parts.push(group('ex', '📺 非官方标签', '来自下载视频', extra));
     listEl.innerHTML = parts.length ? parts.join('')
       : (kw ? '<span class="hint">没有匹配的标签，下面可以自己加一个</span>' : '<span class="hint">标签库为空，可直接在下面自定义</span>');
+    listEl.querySelectorAll('[data-popgrp]').forEach(el => el.onclick = () => {
+      const k = el.dataset.popgrp;
+      _dlTagPopShut[k] = !_dlTagPopShut[k];
+      try { localStorage.setItem(k === 'of' ? 'dlTagPopOf' : 'dlTagPopEx', _dlTagPopShut[k] ? '1' : '0'); } catch (e) {}
+      drawList();
+    });
     listEl.querySelectorAll('[data-v]').forEach(el => el.onclick = () => {
       const v = el.dataset.v;
       if (sel.includes(v)) sel = sel.filter(t => t !== v); else sel.push(v);
@@ -4811,11 +4879,12 @@ async function renderTagCollPage(allItems, force) {
   const tcCollHit = (c, terms) => { const n = tcNorm((c && c.name) || ''); return terms.every(t => n.includes(t)); };
   const tcQTerms = tcTerms(state.tcCollQ || '');
   // 名字搜索在下方 bind 后用 applyCollFilter() 就地显隐，打字不会重拉接口/丢焦点
-  // 下方标签合集排序：默认按接口顺序，也可按视频数 / 总大小 / 名称排（方块与列表共用）
+  // 下方标签合集排序：默认按接口顺序，也可按视频数 / 总大小 / 创建时间 / 名称排（方块与列表共用）
   const TC_COLL_SORTS = [
     ['default', '默认顺序'],
     ['countDesc', '视频数 多→少'], ['countAsc', '视频数 少→多'],
     ['sizeDesc', '总大小 大→小'], ['sizeAsc', '总大小 小→大'],
+    ['timeDesc', '时间 新→旧'], ['timeAsc', '时间 旧→新'],
     ['nameAsc', '名称 A→Z'], ['nameDesc', '名称 Z→A'],
   ];
   if (state.tcCollSort === undefined) {
@@ -4828,6 +4897,7 @@ async function renderTagCollPage(allItems, force) {
     const d = m.endsWith('Desc') ? -1 : 1;
     const cmp = m.startsWith('count') ? (a, b) => (a.items || []).length - (b.items || []).length
       : m.startsWith('size') ? (a, b) => tcBytes(a) - tcBytes(b)
+      : m.startsWith('time') ? (a, b) => Number(a.at || 0) - Number(b.at || 0)
       : (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     return [...colls].sort((a, b) => cmp(a, b) * d || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
   })();
@@ -4866,7 +4936,7 @@ async function renderTagCollPage(allItems, force) {
           <button data-coll-view="list" class="${state.tcCollView === 'list' ? 'on' : ''}" title="一个合集一行，抬头能折叠、能直接展开看视频">≡ 列表</button>
         </div>
         ${colls.length > 1 ? `<div class="dl-vswbox${state.tcCollSortOpen ? ' open' : ''}" id="tcCollSortBox">
-          <button class="dl-vs-toggle${state.tcCollSortOpen ? ' open' : ''}" id="tcCollSortToggle" title="按视频数、总大小或名称排这些标签合集"><span>排序</span><i class="dl-vs-cur">${esc(TC_COLL_SORTS.find(x => x[0] === state.tcCollSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
+          <button class="dl-vs-toggle${state.tcCollSortOpen ? ' open' : ''}" id="tcCollSortToggle" title="按视频数、总大小、创建时间或名称排这些标签合集"><span>排序</span><i class="dl-vs-cur">${esc(TC_COLL_SORTS.find(x => x[0] === state.tcCollSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
           <div class="dl-vs-pop" id="tcCollSortPop" role="menu">${TC_COLL_SORTS.map(([v, label]) => `<button data-tcsort="${v}" class="${state.tcCollSort === v ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
         </div>` : ''}
         ${collCollapseBtn}
@@ -5331,6 +5401,7 @@ async function renderTagCollPage(allItems, force) {
       sortBox.classList.toggle('open', state.tcCollSortOpen);
       sortToggle.classList.toggle('open', state.tcCollSortOpen);
       if (state.tcCollSortOpen) {
+        requestAnimationFrame(() => _fitDlVsPop(sortBox));
         const closer = (e) => {
           if (sortBox.contains(e.target)) return;
           state.tcCollSortOpen = false;
@@ -7017,6 +7088,7 @@ async function renderDownloads(prefetched) {
   if (dlTimer) { clearInterval(dlTimer); dlTimer = null; }
   dlSig = dlStructSig(items);
   if (active) dlTimer = setInterval(refreshDlDyn, 1200);
+  requestAnimationFrame(_fitOpenDlVsPops);
 }
 
 // ── 详情页：照原站 watch 页的骨架排 —— 左「播放器 / 标题 / 作者·订阅 / 动作条 / 描述面板 / 标签 / 相关影片·评论」，右 396px 系列清单 ──
