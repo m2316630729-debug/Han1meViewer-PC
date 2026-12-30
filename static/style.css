@@ -4367,6 +4367,14 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-results .tcf-viewsw > button { flex: 0 0 auto; white-space: nowrap; }
 .tcf-results .tcf-viewsw .tcf-selbar { flex: 1 1 auto; min-width: 0; margin-left: 0; }
 .tcf-results .tcf-viewsw .tcf-playall { flex: 0 0 auto; white-space: nowrap; }
+/* v489：筛选结果工具栏右侧的排序下拉（复用合集排序的 .dl-vswbox 样式与防裁切定位） */
+.tcf-results .tcf-viewsw .tcf-sortbox { flex: 0 0 auto; margin-left: auto; display: inline-flex; }
+.tcf-sortbox .dl-vs-toggle { white-space: nowrap; padding: 2px 9px; font-size: 12px; }
+.tcf-sortbox .dl-vs-toggle .dl-vs-cur { max-width: 96px; }
+.tcf-sortbox .dl-vs-pop { position: fixed; z-index: 90; }
+/* 新建合集后短暂高亮，方便一眼找到它落在列表哪里 */
+.tc-new-hit { outline: 2px solid var(--accent, #2a6cff) !important; outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(42,108,255,.28); border-radius: 10px; transition: box-shadow .25s ease; }
 /* 勾选提示始终保留同一段文字和数字位宽，避免 0→1 个时工具条重新折行把结果卡片顶动 */
 #tcfSelCnt #tcfSelNum { display: inline-block; min-width: 3ch; text-align: center; }
 .tcf-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }

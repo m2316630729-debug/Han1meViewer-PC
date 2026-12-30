@@ -283,7 +283,8 @@ function _scheduleDlRevalidate(oldD) {
 }
 // 启动后偷空把标签合集取回来：第一次点「标签合集」也不用再等几 MB 的下拉和计算
 function warmTagCollCache(force) {
-  if (!force && _tcCache.data) return Promise.resolve(_tcCache.data);
+  // v489：写操作后 api() 会把 _tcCache.at 置 0；这里必须认这个失效标记，否则新建的合集看不到
+  if (!force && _tcCache.data && _tcCache.at && Date.now() - _tcCache.at < 10000) return Promise.resolve(_tcCache.data);
   if (_tcPrefetch) return _tcPrefetch;
   _tcPrefetch = api('/api/tag-colls').then(d => {
     _tcCache = { at: Date.now(), data: d };
@@ -4429,11 +4430,13 @@ function _fitDlVsPop(box) {
   const pop = box.querySelector('.dl-vs-pop');
   const tog = box.querySelector('.dl-vs-toggle');
   if (!pop || !tog) return;
+  const fixed = getComputedStyle(pop).position === 'fixed';
   box.classList.remove('up');
   pop.style.maxHeight = '';
   pop.style.maxWidth = '';
   pop.style.left = '';
   pop.style.right = '';
+  if (fixed) { pop.style.top = ''; pop.style.bottom = ''; }
   const tr = tog.getBoundingClientRect();
   const br = box.getBoundingClientRect();
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -4445,8 +4448,31 @@ function _fitDlVsPop(box) {
   if (natural > below && above > below) {
     box.classList.add('up');
     pop.style.maxHeight = Math.max(72, Math.floor(above)) + 'px';
+    if (fixed) { pop.style.bottom = Math.round(vh - tr.top + gap) + 'px'; pop.style.top = 'auto'; }
   } else {
     pop.style.maxHeight = Math.max(72, Math.floor(below)) + 'px';
+    if (fixed) { pop.style.top = Math.round(tr.bottom + gap) + 'px'; pop.style.bottom = 'auto'; }
+  }
+  if (fixed) {
+    // v489：标签筛选栏在 overflow 滚动容器里，弹框改 fixed 后按视口坐标定位，避免被栏底裁掉
+    pop.style.right = 'auto';
+    pop.style.left = '0px';
+    let pr = pop.getBoundingClientRect();
+    if (pr.width > vw - margin * 2) pop.style.maxWidth = Math.max(80, vw - margin * 2) + 'px';
+    const w = pop.getBoundingClientRect().width;
+    let left = Math.round(tr.right - w);
+    left = Math.min(left, Math.max(margin, vw - margin - w));
+    left = Math.max(margin, left);
+    pop.style.left = left + 'px';
+    const now = pop.getBoundingClientRect();
+    if (now.top < margin) { pop.style.top = margin + 'px'; pop.style.bottom = 'auto'; }
+    if (now.bottom > vh - margin) {
+      pop.style.maxHeight = Math.max(72, Math.floor(vh - margin * 2)) + 'px';
+      const h2 = pop.getBoundingClientRect().height;
+      pop.style.top = Math.max(margin, Math.round(vh - margin - h2)) + 'px';
+      pop.style.bottom = 'auto';
+    }
+    return;
   }
   const pr = pop.getBoundingClientRect();
   let left = pr.left;
@@ -4984,8 +5010,29 @@ async function renderTagCollPage(allItems, force) {
   const tcfPick = tcfRoot;   // 两栏（官方/非官方）里的标签都在这里绑定
   const tcfResults = document.getElementById('tcfResults');
   const tcfCount = document.getElementById('tcfCount');
+  // v489：筛选结果（含手工挑视频池、已勾选区）也能排序；时间取下载项 at（文件落盘修改时间，没落盘取开跑时间）
+  const TCF_SORTS = [
+    ['default', '默认顺序'],
+    ['timeDesc', '时间 新→旧'], ['timeAsc', '时间 旧→新'],
+    ['nameAsc', '名称 A→Z'], ['nameDesc', '名称 Z→A'],
+  ];
+  if (state.tcfSort === undefined) {
+    try { state.tcfSort = localStorage.getItem('tcfSort') || 'default'; } catch (e) { state.tcfSort = 'default'; }
+  }
+  if (!TCF_SORTS.some(x => x[0] === state.tcfSort)) state.tcfSort = 'default';
+  const tcfTitleOf = x => String((x && (x.title || x.name)) || '');
+  const tcfSortItems = (arr) => {
+    const m = state.tcfSort || 'default';
+    if (m === 'default') return arr;
+    const d = m.endsWith('Desc') ? -1 : 1;
+    const cmp = m.startsWith('time')
+      ? (a, b) => Number((a && a.at) || 0) - Number((b && b.at) || 0)
+      : (a, b) => tcfTitleOf(a).localeCompare(tcfTitleOf(b), 'zh-CN');
+    return [...arr].sort((a, b) => cmp(a, b) * d || tcfTitleOf(a).localeCompare(tcfTitleOf(b), 'zh-CN'));
+  };
   const drawTcf = () => {
     const wanted = [...state.tcFilterTags];
+    state.tcfSortOpen = false;
     // 结果栏里可以自由勾选想要的视频（全选/清空/点一下切换都行），勾中的能直接建成合集
     if (!state.tcfSel) state.tcfSel = new Set();
     if (state.tcfPoolAll === undefined) state.tcfPoolAll = false;
@@ -4998,7 +5045,8 @@ async function renderTagCollPage(allItems, force) {
     const hits = wanted.length ? allItems.filter(x => hasAllTags(x.tags, wanted)) : [];
     // 「＋ 手工挑视频」：一个标签都不选也能把全部下载列出来勾，建的就是纯手选合集
     const manual = state.tcfPoolAll === true;
-    const pool = manual ? allItems : hits;
+    // 先对完整结果排序再截断 300，保证「时间 新→旧」排出来的就是最新的那些，而不是最早 300 个里再排
+    const pool = tcfSortItems(manual ? allItems : hits);
     const shown = pool.length > 300 ? pool.slice(0, 300) : pool;
     const viewTiles = state.tcFilterView === 'tiles';
     tcfCount.textContent = manual
@@ -5021,7 +5069,7 @@ async function renderTagCollPage(allItems, force) {
          <div class="tcf-name" title="${esc(x.title || x.name || '')}">${esc(x.title || x.name || '')}</div>
        </div>`;
     };
-    const selItems = [...sel].map(p => allItems.find(x => x.path === p)).filter(Boolean);
+    const selItems = tcfSortItems([...sel].map(p => allItems.find(x => x.path === p)).filter(Boolean));
     const selHtml = selItems.length ? `<div class="tcf-selzone" id="tcfSelZone">
       <div class="tcf-selhd"><b>✅ 已勾选 ${selItems.length} 个视频</b><span class="hint">跨标签保留 · 换标签继续勾，能把不同标签的视频合在一起</span><span class="tc-sp"></span><button class="mini" id="tcfSelZoneClear" title="清掉所有已勾选的视频">✕ 清空勾选</button></div>
       ${viewTiles ? `<div class="tcf-tiles">${selItems.map(tileOf).join('')}</div>`
@@ -5052,6 +5100,10 @@ async function renderTagCollPage(allItems, force) {
     const switcher = `<div class="tcf-viewsw dl-viewsw">
       <button class="${viewTiles ? 'on' : ''}" data-tcfview="tiles">▦ 方块</button>
       <button class="${!viewTiles ? 'on' : ''}" data-tcfview="list">≡ 列表</button>
+      <div class="dl-vswbox tcf-sortbox" id="tcfSortBox">
+        <button class="dl-vs-toggle" id="tcfSortToggle" title="给筛选出来的视频排序（时间按文件修改时间，新下载的排在前面）"><span>排序</span><i class="dl-vs-cur">${esc(TCF_SORTS.find(x => x[0] === state.tcfSort)[1])}</i><b class="dl-vs-caret">▾</b></button>
+        <div class="dl-vs-pop" id="tcfSortPop" role="menu">${TCF_SORTS.map(([v, label]) => `<button data-tcfsort="${v}" class="${state.tcfSort === v ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
+      </div>
       <span class="tcf-selbar">
         <button class="mini${manual ? ' on' : ''}" id="tcfPoolAll" title="${manual ? '回到只列标签命中的视频' : '不按标签，把全部下载列出来自由勾'}">${manual ? '◀ 只看命中' : '＋ 手工挑视频'}</button>
         <button class="mini" id="tcfSelAll" title="把结果里的视频全勾上">☑ 全选</button>
@@ -5137,6 +5189,34 @@ async function renderTagCollPage(allItems, force) {
     tcfResults.querySelectorAll('[data-tcfview]').forEach(b => b.onclick = () => {
       state.tcFilterView = b.dataset.tcfview; drawTcf();
     });
+    const tcfSortBox = document.getElementById('tcfSortBox');
+    const tcfSortToggle = document.getElementById('tcfSortToggle');
+    if (tcfSortBox && tcfSortToggle) {
+      tcfSortToggle.onclick = (ev) => {
+        ev.stopPropagation();
+        state.tcfSortOpen = !state.tcfSortOpen;
+        tcfSortBox.classList.toggle('open', state.tcfSortOpen);
+        tcfSortToggle.classList.toggle('open', state.tcfSortOpen);
+        if (state.tcfSortOpen) {
+          requestAnimationFrame(() => _fitDlVsPop(tcfSortBox));
+          const closer = (e) => {
+            if (tcfSortBox.contains(e.target)) return;
+            state.tcfSortOpen = false;
+            tcfSortBox.classList.remove('open');
+            tcfSortToggle.classList.remove('open');
+            document.removeEventListener('mousedown', closer, true);
+          };
+          document.addEventListener('mousedown', closer, true);
+        }
+      };
+      tcfSortBox.querySelectorAll('[data-tcfsort]').forEach(b => b.onclick = (ev) => {
+        ev.stopPropagation();
+        state.tcfSort = b.dataset.tcfsort;
+        state.tcfSortOpen = false;
+        try { localStorage.setItem('tcfSort', state.tcfSort); } catch (e) {}
+        drawTcf();
+      });
+    }
     // 点合集（分组标题或顶部那排按钮）：整组勾上；已经全勾了就整组取消
     tcfResults.querySelectorAll('[data-csel]').forEach(b => b.onclick = (ev) => {
       ev.stopPropagation();
@@ -5206,12 +5286,29 @@ async function renderTagCollPage(allItems, force) {
         if (!mkPicked.size && !paths.length) { toast('至少选一个标签或勾一个视频'); return; }
         const b2 = e2.currentTarget; b2.disabled = true; b2.textContent = '创建中…';
         try {
-          await api('/api/tag-colls', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          const cr = await api('/api/tag-colls', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, tags: [...mkPicked], pinned: paths }) });
-          toast(`合集已创建（${paths.length} 个视频）`);
+          toast(`合集「${name}」已创建（${paths.length} 个视频），已在下方合集列表里高亮定位`);
           state.tcfMkOpen = false; state.tcfMkName = ''; state.tcfMkTags = new Set();
+          state.tcfSortOpen = false;
           sel.clear();
-          renderTagCollPage(allItems);
+          // v489：强制拉最新合集列表，并退出旧合集详情/搜索/分类过滤后定位到新建的那个（修「创了找不到」）
+          state.tcCollOpen = ''; state.tcCollGenre = ''; state.tcCollQ = '';
+          await renderTagCollPage(allItems, true);
+          const newId = cr && cr.id;
+          if (newId) {
+            requestAnimationFrame(() => {
+              let hit = null;
+              view.querySelectorAll('.tc-list .tc-tile[data-coll-open], .tc-list .tc-group-card[data-coll-id]').forEach(el => {
+                if (!hit && (el.dataset.collOpen === newId || el.dataset.collId === newId)) hit = el;
+              });
+              if (hit) {
+                hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                hit.classList.add('tc-new-hit');
+                setTimeout(() => hit.classList.remove('tc-new-hit'), 3200);
+              }
+            });
+          }
         } catch (err) {
           toast('创建失败：' + err.message, 5000);
           b2.disabled = false; b2.textContent = '创建合集';
