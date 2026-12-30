@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v495"
+APP_VER = "v496"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -10371,8 +10371,8 @@ def _alive(url: str) -> bool:
         return False
 
 
-def _app_hwnd(marker: str = "Han1meViewer PC") -> int:
-    """找标题含 marker 的可见顶层窗口，返回句柄（没有就 0）。"""
+def _app_hwnds(marker: str = "Han1meViewer PC") -> list[int]:
+    """找标题含 marker 的所有可见顶层窗口句柄（原生窗口被藏进托盘时是空的）。"""
     import ctypes
     from ctypes import wintypes
 
@@ -10395,7 +10395,13 @@ def _app_hwnd(marker: str = "Han1meViewer PC") -> int:
     try:
         user32.EnumWindows(enum_proc(each), 0)
     except Exception:
-        return 0
+        return []
+    return hits
+
+
+def _app_hwnd(marker: str = "Han1meViewer PC") -> int:
+    """找标题含 marker 的可见顶层窗口，返回句柄（没有就 0）。"""
+    hits = _app_hwnds(marker)
     return hits[0] if hits else 0
 
 
@@ -10497,6 +10503,8 @@ def _apply_win_icon() -> None:
     """把任务栏图标固定成红色 H：直接给主窗口发 WM_SETICON。
 
     原生 WebView2 窗口和 Edge --app= 回退窗口都走这里，后者以前一直显示 Edge 图标。
+    v496：图标句柄缓存在本进程里反复用（每次 LoadImage 会漏句柄），并且应用到这个
+    进程名下所有可见的同名窗口，避免出现两个窗口只贴了其中一个。
     """
     try:
         import ctypes
@@ -10508,16 +10516,40 @@ def _apply_win_icon() -> None:
         u.LoadImageW.restype = wintypes.HANDLE
         u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         u.SendMessageW.restype = wintypes.LPARAM
-        hwnd = _app_hwnd()
+        hwnds = _app_hwnds()
         ico = STATIC_DIR / "icon-h.ico"
-        if not hwnd or not ico.exists():
+        if not hwnds or not ico.exists():
             return
-        for cid, sz in ((0, (16, 16)), (1, (256, 256))):
-            h = u.LoadImageW(None, str(ico), 1, sz[0], sz[1], 0x10)  # IMAGE_ICON | LR_LOADFROMFILE
-            if h:
+        # 多个线程可能同时第一次贴图标：句柄只加载一次，避免互相覆盖导致任务栏一会儿换一个
+        with _ICON_LOCK:
+            handles = _WIN.get("hicon_handles")
+            if not handles:
+                handles = []
+                for cid, sz in ((0, (16, 16)), (1, (256, 256))):
+                    h = u.LoadImageW(None, str(ico), 1, sz[0], sz[1], 0x10)  # IMAGE_ICON | LR_LOADFROMFILE
+                    if h:
+                        handles.append((cid, h))
+                _WIN["hicon_handles"] = handles
+        for hwnd in hwnds:
+            for cid, h in handles:
                 u.SendMessageW(hwnd, 0x0080, cid, h)  # WM_SETICON
     except Exception:
         pass
+
+
+def _icon_keeper_loop() -> None:
+    """v496：持续把红色 H 贴回应用窗口。
+
+    Edge --app= 回退窗口的图标是用本进程的 HICON 句柄贴上去的，本进程一退出句柄失效，
+    任务栏就会弹回 Edge 图标；Edge 页面加载完有时也会自己把图标改回去。所以只要本进程
+    还活着，就隔一会儿检查并把红色 H 重新贴上（原生 WebView2 窗口同样适用，开销可忽略）。
+    """
+    if _WIN.get("icon_keeper_started"):
+        return
+    _WIN["icon_keeper_started"] = True
+    while not _WIN.get("tray_exit"):
+        time.sleep(1.2)
+        _apply_win_icon()
 
 
 def _settle_window(seconds: float = 16.0) -> None:
@@ -10597,17 +10629,23 @@ def _open_window(url: str, wait: bool = False) -> None:
         webbrowser.open(url)
         return
 
+    import threading
+
+    # v496：Edge 回退窗口的「住后台 + 红 H 图标」全靠本进程守着，先把状态记下来。
+    _WIN["edge_url"] = url
+    if not _WIN.get("icon_keeper_started"):
+        threading.Thread(target=_icon_keeper_loop, daemon=True, name="icon-keeper").start()
+
     if wait:
         # 重复启动时本进程马上就要退出，daemon 线程会被一起带走，所以同步等
         _settle_window()
         return
 
-    import threading
-
     threading.Thread(target=_settle_window, daemon=True).start()
     # Edge 回退窗口不是 pywebview 窗口，关掉它就等于进程退出；这里补上系统托盘，
     # 让点 X 之后服务、下载继续后台运行，托盘可恢复窗口或彻底退出。
-    if not _WIN.get("win") and os.name == "nt":
+    if not _WIN.get("win") and os.name == "nt" and not _WIN.get("edge_tray_started"):
+        _WIN["edge_tray_started"] = True
         threading.Thread(target=_edge_tray_loop, args=(url,), daemon=True,
                          name="edge-tray").start()
 
@@ -10647,6 +10685,7 @@ def _quiet_log() -> None:
 
 WIN_STATE_FILE = DATA_DIR / "window.json"
 _WIN: dict[str, Any] = {}
+_ICON_LOCK = threading.Lock()
 _TRAY_TITLE = "Han1meViewer PC"
 
 
@@ -10983,6 +11022,8 @@ def _install_tray_icon(win: Any) -> bool:
         def _after_form_closing(_sender: Any, args: Any) -> None:
             try:
                 from System.Windows.Forms import CloseReason
+                if args.CloseReason != CloseReason.UserClosing:
+                    _say(f"窗体关闭原因={args.CloseReason} cancel={args.Cancel} tray_exit={_WIN.get('tray_exit')}")
                 if args.CloseReason in (
                     CloseReason.WindowsShutDown,
                     CloseReason.TaskManagerClosing,
@@ -10999,17 +11040,31 @@ def _install_tray_icon(win: Any) -> bool:
     return True
 
 
-def _schedule_tray_icon(win: Any) -> None:
-    """把托盘安装切回 WinForms UI 线程（shown 回调本身在后台线程）。"""
+def _schedule_tray_icon(win: Any, attempt: int = 0) -> None:
+    """把托盘安装切回 WinForms UI 线程（shown 回调本身在后台线程）。
+
+    v496：别的电脑上 shown 回调偶尔比原生窗体就绪早一步（拿不到 form），以前直接 return，
+    托盘从此没有，关窗就真退出了。现在拿不到或安装失败都隔 0.5 秒重试，最多约 12 秒。
+    """
+    if _WIN.get("tray") is not None:
+        return
     form = getattr(win, "native", None)
     if form is None:
+        if attempt < 24:
+            threading.Timer(0.5, lambda: _schedule_tray_icon(win, attempt + 1)).start()
         return
+
+    def _retry() -> None:
+        if attempt < 24:
+            threading.Timer(0.5, lambda: _schedule_tray_icon(win, attempt + 1)).start()
 
     def _ui_install() -> None:
         try:
-            _install_tray_icon(win)
+            if not _install_tray_icon(win):
+                _retry()
         except Exception as exc:
-            _say(f"系统托盘初始化失败：{exc}")
+            _say(f"系统托盘初始化失败（第 {attempt + 1} 次）：{exc}")
+            _retry()
 
     try:
         from System import Action
@@ -11019,6 +11074,7 @@ def _schedule_tray_icon(win: Any) -> None:
             _ui_install()
     except Exception as exc:
         _say(f"系统托盘调度失败：{exc}")
+        _retry()
 
 
 def _dispose_tray_icon() -> None:
@@ -11047,8 +11103,7 @@ def _tray_exit_edge_app() -> None:
     """Edge 回退窗口模式下托盘菜单「退出」：关掉 Edge 窗口并结束整个后台进程。"""
     try:
         import ctypes
-        hwnd = _app_hwnd(_TRAY_TITLE)
-        if hwnd:
+        for hwnd in _app_hwnds(_TRAY_TITLE):
             ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
     except Exception:
         pass
@@ -11060,6 +11115,7 @@ def _tray_exit_edge_app() -> None:
 def _edge_tray_loop(url: str) -> None:
     """Edge 回退窗口没有 pywebview 的 WinForms 消息循环，自己起一个 STA 线程挂托盘。"""
     if os.name != "nt" or _WIN.get("win") is not None:
+        _WIN["edge_tray_started"] = False
         return
     _WIN["edge_url"] = url
     try:
@@ -11074,6 +11130,7 @@ def _edge_tray_loop(url: str) -> None:
         _install_tray_icon(None)
         Application.Run()
     except Exception as exc:
+        _WIN["edge_tray_started"] = False
         _say(f"Edge 窗口模式的系统托盘初始化失败：{exc}")
 
 
@@ -11122,7 +11179,9 @@ def _run_native_window(url: str, port: int) -> None:
 
         uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
-    threading.Thread(target=_serve, daemon=True, name="uvicorn").start()
+    # v496：原生窗口失败重试时会再次进到这里，服务已经起来了就别再起第二个
+    if not _alive(url):
+        threading.Thread(target=_serve, daemon=True, name="uvicorn").start()
     for _ in range(120):
         if _alive(url):
             break
@@ -11162,18 +11221,33 @@ def _run_native_window(url: str, port: int) -> None:
     _WIN["win"] = win
     _WIN["tray_exit"] = False
     _WIN["hidden_in_tray"] = False
+    _WIN["webview_ready"] = False
+    _WIN["pending_hide"] = False
 
     def _on_shown() -> None:
         _apply_win_icon()
         import threading
         threading.Timer(0.6, _apply_win_icon).start()
+        if not _WIN.get("icon_keeper_started"):
+            threading.Thread(target=_icon_keeper_loop, daemon=True, name="icon-keeper").start()
         _focus_app_window("Han1meViewer PC")
         _schedule_tray_icon(win)
 
     def _on_closing() -> Any:
         # 点标题栏 X / Alt+F4：只收进托盘，程序、服务和后台下载全部继续。
         # 只有托盘菜单「退出」、Windows 关机/注销、任务管理器关闭才真正结束进程。
-        if not _WIN.get("tray_exit") and _WIN.get("tray") is not None:
+        # v496：以前要求托盘图标已经装好才肯隐藏，托盘还没就绪（另一台电脑上 shown 早于
+        # 窗体就绪）时点 X 就直接退出了；现在只要不是「从托盘退出」就先藏起来，并补装托盘。
+        if not _WIN.get("tray_exit"):
+            if _WIN.get("tray") is None:
+                _say("关闭时托盘图标还没就绪：先把窗口收进后台，并继续重试托盘")
+                _schedule_tray_icon(win)
+            # v496：WebView2 还在初始化时直接 hide 会把初始化中止（E_ABORT），pywebview 随即
+            # 关窗退出，表现就是「刚打开就点 X，程序没了」。先记下关窗意图，等页面 loaded 再收。
+            if not _WIN.get("webview_ready"):
+                _WIN["pending_hide"] = True
+                _say("窗口还在初始化：等页面加载完再收进托盘")
+                return False
             _tray_hide_to_tray(win)
             return False
         n = _busy_downloads()
@@ -11187,8 +11261,22 @@ def _run_native_window(url: str, port: int) -> None:
         _say("退出被取消：还有任务在下载，继续留在系统托盘")
         return False               # 取消关闭，窗口留着
 
+    def _on_loaded(*_a: Any) -> None:
+        if not _WIN.get("webview_ready"):
+            _say("页面加载完成（WebView2 已就绪）")
+        _WIN["webview_ready"] = True
+        if _WIN.get("pending_hide"):
+            _WIN["pending_hide"] = False
+            _say("页面已加载完成：按刚才的关闭请求收进托盘")
+            _tray_hide_to_tray(win)
+
     win.events.shown += _on_shown
     win.events.closing += _on_closing
+    try:
+        win.events.loaded += _on_loaded
+    except Exception as exc:
+        _say(f"挂 loaded 事件失败（关窗照样可用）：{exc}")
+        _WIN["webview_ready"] = True
     # 拖动或改大小之后停 1.2 秒就写进 window.json（不用等关窗，强杀也不丢）
     win.events.resized += lambda *a: _win_state_save_soon()
     win.events.moved += lambda *a: _win_state_save_soon()
@@ -11252,7 +11340,9 @@ def _request_native_show(url: str) -> bool:
             body = json.loads((r.read(4000) or b"{}").decode("utf-8", "ignore") or "{}")
     except Exception:
         return False
-    return bool(body.get("ok")) and bool(body.get("native"))
+    # v496：Edge 回退模式（native=false）能恢复窗口也算成功；以前这里要求 native=true，
+    # 结果托盘已经把窗口拉回来了，新进程还当失败又开一个 Edge 窗口（双窗口 + 新窗口图标变回 Edge）。
+    return bool(body.get("ok"))
 
 
 @app.post("/api/window/show")
@@ -11265,6 +11355,9 @@ def api_window_show() -> dict[str, Any]:
         return {"ok": False, "native": False}
     if _tray_show_window(win):
         return {"ok": True, "native": True}
+    # 原生窗口对象可能已经失效（比如 WebView2 初始化中途失败过）：能走 Edge 回退就回退
+    if _WIN.get("edge_url") and _tray_show_window(None):
+        return {"ok": True, "native": False, "recovered": True}
     return {"ok": False, "native": True, "error": "显示主窗口失败"}
 
 def _msg_box(text: str, title: str = "Han1meViewer PC", flags: int = 0x00000004) -> int:
@@ -11435,15 +11528,37 @@ def main() -> None:
     except Exception as exc:                      # 整理只是顺手，失败不能挡住启动
         _say(f"整理下载目录失败：{exc}")
     if want_window and _native_available():
-        try:
-            _run_native_window(url, port)
-            return
-        except Exception as exc:
-            _say(f"原生窗口起不来，改用 Edge 窗口：{exc}")
-            if _alive(url):
-                import threading
-                _open_window(win_url)
-                threading.Event().wait()
+        import traceback
+        for attempt in (1, 2):
+            if attempt > 1:
+                time.sleep(2.0)
+                _say("原生窗口启动重试：第 2 次")
+            try:
+                _run_native_window(url, port)
+                return
+            except Exception as exc:
+                _say(f"原生窗口起不来（第 {attempt} 次）：{exc}")
+                try:
+                    tail = traceback.format_exc().strip().splitlines()[-1]
+                    _say(f"原生窗口异常：{tail[:300]}")
+                except Exception:
+                    pass
+                # v496：pywebview 已经 create_window 但 start 失败时，_WIN["win"] 还留着
+                # 旧对象。后面回退 Edge 模式会因此不装托盘、/api/window/show 也打不开窗口，
+                # 表现就是「再打开图标变回 Edge、关掉就真关了」。这里必须清干净。
+                _WIN.pop("win", None)
+                _WIN["tray_exit"] = False
+                _WIN["hidden_in_tray"] = False
+                _WIN["edge_tray_started"] = False
+                try:
+                    _dispose_tray_icon()
+                except Exception:
+                    pass
+        _say("原生窗口两次都没起来，改用 Edge 窗口（后台服务继续保留）")
+        if _alive(url):
+            import threading
+            _open_window(win_url)
+            threading.Event().wait()
     if want_window:
         import threading
 
