@@ -4403,6 +4403,25 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 /* 新建合集后短暂高亮，方便一眼找到它落在列表哪里 */
 .tc-new-hit { outline: 2px solid var(--accent, #2a6cff) !important; outline-offset: 3px;
   box-shadow: 0 0 0 4px rgba(42,108,255,.28); border-radius: 10px; transition: box-shadow .25s ease; }
+.pl-card.pl-new-hit, .pls-row.pl-new-hit { outline: 2px solid var(--accent, #2a6cff) !important; outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(42,108,255,.28); border-radius: 10px; transition: box-shadow .25s ease; }
+/* v495：清单页「＋ 新建清单」按钮与弹窗 */
+.pl-head .pl-share-btn.pl-new-btn { background: #2a6cff; border-color: #2a6cff; color: #fff; font-weight: 600; }
+.pl-head .pl-share-btn.pl-new-btn:hover { background: #3a7bff; border-color: #3a7bff; color: #fff; }
+html[data-theme="light"] .pl-head .pl-share-btn.pl-new-btn { background: #2a6cff; border-color: #2a6cff; color: #fff; }
+.pl-head .pl-share-btn.pl-new-btn:disabled { opacity: .55; cursor: default; }
+.pl-newdlg .ask-box { width: min(440px, 90vw); box-sizing: border-box; }
+.pl-newdlg-row { margin: 10px 0 8px; }
+.pl-newdlg-inp { width: 100%; box-sizing: border-box; height: 36px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid rgba(128,128,128,.45); background: rgba(128,128,128,.10); color: inherit;
+  font-size: calc(13px * var(--ui-fs, 1)); outline: none; }
+.pl-newdlg-inp::placeholder { color: var(--muted, #999); }
+.pl-newdlg-inp:focus { border-color: var(--accent, #2a6cff); box-shadow: 0 0 0 2px rgba(42,108,255,.22); }
+.pl-newdlg-tip { margin-top: 2px; }
+@media (max-width: 480px) {
+  .pl-newdlg .ask-box { padding: 14px 14px 12px; }
+  .pl-newdlg .ask-actions button { min-width: 72px; }
+}
 /* 勾选提示始终保留同一段文字和数字位宽，避免 0→1 个时工具条重新折行把结果卡片顶动 */
 #tcfSelCnt #tcfSelNum { display: inline-block; min-width: 3ch; text-align: center; }
 .tcf-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }

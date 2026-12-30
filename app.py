@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v494"
+APP_VER = "v495"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -4181,12 +4181,17 @@ async def create_playlist(payload: dict):
     """以某部影片为起点新建清单（站点 createPlaylist）。"""
     if _on_mirror():
         code = str(payload.get("code") or "").strip()
-        title = (payload.get("title") or "").strip()
-        desc = (payload.get("description") or "").strip()
+        title = re.sub(r"[\x00-\x1f\x7f]", "", str(payload.get("title") or "")).strip()
+        title = re.sub(r"\s+", " ", title)[:80]
+        desc = str(payload.get("description") or "").strip()
         if not title:
             raise HTTPException(400, "先给片单起个名字")
-        title = title[:80]
-        lid = "L" + str(int(time.time() * 1000))[-10:]
+        have_ids = {str(p.get("id")) for p in _loc()["playlists"]}
+        base_ms = int(time.time() * 1000)
+        lid = "L" + str(base_ms)[-10:]
+        while lid in have_ids:  # 同一毫秒连点两次也别撞 id
+            base_ms += 1
+            lid = "L" + str(base_ms)[-10:]
         _loc()["playlists"].append({"id": lid, "title": title, "description": desc[:300],
                                     "items": [code] if code else [], "at": time.time()})
         save_state()
@@ -4198,7 +4203,7 @@ async def create_playlist(payload: dict):
     title = (payload.get("title") or "").strip()
     desc = (payload.get("description") or "").strip()
     if not code:
-        raise HTTPException(400, "缺少影片 code")
+        raise HTTPException(400, "站点模式要先从影片详情页的「＋ 新建片单」建（站点要求清单里先有一部影片）；镜像模式可直接新建空清单")
     if not title:
         raise HTTPException(400, "先给片单起个名字")
     if len(title) > 80:

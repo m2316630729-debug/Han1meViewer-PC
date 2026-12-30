@@ -2205,6 +2205,51 @@ async function importPlaylistShare(file) {
   } catch (e) { toast('导入失败：' + apiErr(e), 6000); }
 }
 
+// v495：新建清单弹窗（只收一个名字，回车/「创建清单」提交，Esc/点遮罩/取消关闭）
+function askNewPlaylist() {
+  return new Promise(resolve => {
+    const host = document.createElement('div');
+    host.className = 'ask-host ask-host-modal pl-newdlg';
+    host.innerHTML = `<div class="ask-box" role="dialog" aria-modal="true" aria-label="新建播放清单">
+      <div class="ask-title">＋ 新建播放清单</div>
+      <div class="pl-newdlg-row"><input id="plNewName" class="pl-newdlg-inp" type="text" maxlength="80"
+        placeholder="清单名字，比如：本季最爱" autocomplete="off" spellcheck="false" /></div>
+      <div class="ask-body pl-newdlg-tip">建好后会立刻出现在清单列表里；之后在任意影片上右键「加入清单」，或进详情页点「储存 / 加入清单」就能把片子放进来。</div>
+      <div class="ask-actions">
+        <button class="ask-no" id="plNewCancel">取消</button>
+        <button class="ask-yes" id="plNewOk">创建清单</button>
+      </div>
+    </div>`;
+    document.body.appendChild(host);
+    const inp = host.querySelector('#plNewName');
+    const okBtn = host.querySelector('#plNewOk');
+    let done = false;
+    const finish = val => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey, true);
+      host.remove();
+      resolve(val);
+    };
+    const onKey = ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(null); }
+    };
+    const tryOk = () => {
+      const title = (inp.value || '').replace(/\s+/g, ' ').trim();
+      if (!title) { toast('先给清单起个名字'); inp.focus(); return; }
+      finish({ title });
+    };
+    okBtn.onclick = tryOk;
+    host.querySelector('#plNewCancel').onclick = () => finish(null);
+    inp.onkeydown = ev => {
+      if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); tryOk(); }
+    };
+    host.addEventListener('mousedown', ev => { if (ev.target === host) finish(null); });
+    document.addEventListener('keydown', onKey, true);
+    setTimeout(() => { host.classList.add('on'); inp.focus(); }, 10);
+  });
+}
+
 async function showPlaylists(page = 1, keepView) {
   if (!keepView) pushView('playlists');
   const mySeq = viewSeq;
@@ -2238,6 +2283,7 @@ async function showPlaylists(page = 1, keepView) {
   view.innerHTML = `<div class="pl-head">`
     + `<h1>播放清单 ${localTag()} <small style="font-size:12px;color:var(--muted)">共 ${items.length} 个清单</small></h1>`
     + `<div class="pl-headr">`
+    + `<button class="mini pl-share-btn pl-new-btn" id="plNew" title="新建一个空的播放清单，之后把影片加进去">＋ 新建清单</button>`
     + `<button class="mini pl-share-btn" id="plShareAll" title="把所有清单（连同封面）导成一份 json，发给别人导入">📤 分享</button>`
     + `<button class="mini pl-share-btn" id="plImport" title="选别人发来的清单 json，导进来就成了本机的清单">📥 导入</button>`
     + `<div class="dl-viewsw pl-viewsw">`
@@ -2264,6 +2310,37 @@ async function showPlaylists(page = 1, keepView) {
       if (f) importPlaylistShare(f);
     };
   }
+  // v495：新建清单 —— 建完重拉列表，把新卡片滚到眼前并短暂高亮，不用再找
+  const newBtn = document.getElementById('plNew');
+  if (newBtn) newBtn.onclick = async () => {
+    if (newBtn.dataset.busy === '1') return;
+    const r = await askNewPlaylist();
+    if (!r) return;
+    newBtn.dataset.busy = '1';
+    newBtn.disabled = true;
+    try {
+      const d = await api('/api/create-playlist', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: r.title }),
+      });
+      if (!d || !d.ok || !d.id) throw new Error((d && d.detail) || '服务端没有返回新清单');
+      _plsCache = { page: 0, d: null };
+      await showPlaylists(1, true);
+      const nid = String(d.id);
+      const sel = `.pl-head ~ .grid .pl-card[data-list="${CSS.escape(nid)}"], .pl-head ~ .pl-rows .pls-row[data-list="${CSS.escape(nid)}"]`;
+      const card = document.querySelector(sel) || [...document.querySelectorAll('[data-list]')].find(el => String(el.dataset.list) === nid);
+      if (card) {
+        card.classList.add('pl-new-hit');
+        try { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { card.scrollIntoView(); }
+        setTimeout(() => card.classList.remove('pl-new-hit'), 3200);
+      }
+      toast(`清单「${d.title || r.title}」已创建，右键影片「加入清单」就能加进去`, 4200);
+    } catch (e) {
+      toast('新建失败：' + (e && e.message ? e.message : e), 5000);
+      const again = document.getElementById('plNew');
+      if (again) { again.dataset.busy = ''; again.disabled = false; }
+    }
+  };
   view.querySelectorAll('[data-share-list]').forEach(b => {
     b.onclick = e => { e.stopPropagation(); e.preventDefault(); sharePlaylists([b.dataset.shareList], b); };
   });
