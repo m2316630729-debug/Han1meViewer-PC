@@ -1,4 +1,4 @@
-# 覆盖式更新：只换程序文件（app.py / start.vbs / static / tools / README / 使用说明），
+﻿# 覆盖式更新：只换程序文件（app.py / start.vbs / static / tools / README / 使用说明），
 # data\ 一个字节都不动 —— 下载、收藏、历史、清单、cookie、设置全留着。
 #
 # 用法：
@@ -15,12 +15,37 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+$root = $scriptDir
+$payloadDir = ''
+
+# 是不是真正的程序安装目录：有内置 Python 或者有 data 目录
+function Test-InstallRoot([string]$dir) {
+  if (-not $dir) { return $false }
+  if (Test-Path -LiteralPath (Join-Path $dir 'runtime\python\pythonw.exe')) { return $true }
+  if (Test-Path -LiteralPath (Join-Path $dir 'data')) { return $true }
+  return $false
+}
+
+# v497：从解压出来的更新包文件夹里双击（例如 安装目录\更新包\更新PC版.cmd）时，
+# 父目录才是程序目录，把当前文件夹当成更新包来源，避免「更新到自己」。
+$parentDir = Split-Path -Parent $scriptDir
+if (-not (Test-InstallRoot $scriptDir) -and $parentDir -and (Test-InstallRoot $parentDir)) {
+  $root = $parentDir
+  $payloadDir = $scriptDir
+}
 $appPy = Join-Path $root 'app.py'
 
 # 只在程序目录里动：认 app.py，认不出就退出
 if (-not (Test-Path -LiteralPath $appPy)) {
   Write-Host '这个目录里没有 app.py，不像是 Han1meViewer 的安装目录。'
+  exit 1
+}
+if (-not (Test-InstallRoot $root)) {
+  Write-Host '这个文件夹看起来是解压出来的更新包，不是程序的安装目录。'
+  Write-Host '请把更新包里的文件解压后复制覆盖到程序安装目录（data 文件夹不要动），'
+  Write-Host '或者把 update.zip 放到程序目录里，双击程序目录里的「更新PC版.cmd」。'
   exit 1
 }
 
@@ -39,6 +64,7 @@ function Get-Ver($file) {
 # 1) 找更新包
 #    浏览器从 GitHub Release 另存下来会变成 Han1meViewer-PC-update (1).zip 这种名字，
 #    所以固定名之后还要按关键字兜一层，别让人手动改名。
+if (-not $Pack -and $payloadDir) { $Pack = $payloadDir }
 if (-not $Pack) {
   $tries = @(
     '更新包.zip',
@@ -99,7 +125,7 @@ if (-not $isDir) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $src 'app.py'))) {
   # 压的时候多套了一层同名目录也无所谓
-  $hit = Get-ChildItem -LiteralPath $tmp -Filter 'app.py' -Recurse -File -ErrorAction SilentlyContinue |
+  $hit = Get-ChildItem -LiteralPath $src -Filter 'app.py' -Recurse -File -ErrorAction SilentlyContinue |
     Select-Object -First 1
   if ($hit) { $src = $hit.Directory.FullName }
 }
