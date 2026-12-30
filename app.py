@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v498"
+APP_VER = "v499"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -11040,6 +11040,7 @@ def _install_tray_icon(win: Any) -> bool:
         _WIN["tray_form_watch"] = _after_form_closing
 
     _say("系统托盘已就绪：左键恢复窗口，右键可显示主窗口或彻底退出")
+    _promote_tray_icon_async()
     return True
 
 
@@ -11082,6 +11083,13 @@ def _schedule_tray_icon(win: Any, attempt: int = 0) -> None:
 
 def _dispose_tray_icon() -> None:
     """真正退出前把托盘图标摘掉，避免残留到鼠标划过才消失。"""
+    w32 = _WIN.pop("w32_tray", None)
+    if w32 is not None:
+        try:
+            import ctypes
+            ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(w32["nid"]))  # NIM_DELETE
+        except Exception:
+            pass
     tray = _WIN.pop("tray", None)
     if tray is not None:
         try:
@@ -11115,6 +11123,272 @@ def _tray_exit_edge_app() -> None:
     os._exit(0)
 
 
+_W32_TRAY_CLASS = "Han1meViewerTrayWnd"
+_W32_TRAY_MSG = 0x8001          # WM_APP + 1
+
+
+def _promote_tray_icon_once() -> bool:
+    """v499：把本程序的托盘图标设为「始终在任务栏通知区显示」。
+
+    Win11 默认把新加的托盘图标塞进 ^ 溢出区，用户关窗后看不到图标就会以为程序没后台。
+    系统会在 HKCU\\Control Panel\\NotifyIconSettings 里记录每个托盘图标，找到本进程
+    （pythonw.exe）且 InitialTooltip 是本程序名的项，把 IsPromoted 置 1 即可立即显示。
+    """
+    try:
+        import winreg
+        sub = r"Control Panel\NotifyIconSettings"
+        exe_norm = os.path.normcase(os.path.abspath(sys.executable or ""))
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub, 0,
+                                  winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        except OSError:
+            return False
+        matched = False
+        changed = False
+        with root:
+            i = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    with winreg.OpenKey(root, name, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+                        tip = ""
+                        exe = ""
+                        try:
+                            tip = str(winreg.QueryValueEx(k, "InitialTooltip")[0] or "")
+                        except OSError:
+                            pass
+                        try:
+                            exe = str(winreg.QueryValueEx(k, "ExecutablePath")[0] or "")
+                        except OSError:
+                            pass
+                        same_exe = bool(exe) and os.path.normcase(os.path.abspath(exe)) == exe_norm
+                        if tip == _TRAY_TITLE or same_exe:
+                            matched = True
+                            try:
+                                promoted = int(winreg.QueryValueEx(k, "IsPromoted")[0] or 0)
+                            except OSError:
+                                promoted = 0
+                            if promoted != 1:
+                                winreg.SetValueEx(k, "IsPromoted", 0, winreg.REG_DWORD, 1)
+                                changed = True
+                except OSError:
+                    continue
+        if changed:
+            _say("托盘图标已设为始终在任务栏通知区显示")
+            try:
+                import ctypes
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    0xFFFF, 0x001A, 0, ctypes.c_wchar_p("TraySettings"), 0x0002, 500, None)
+            except Exception:
+                pass
+        return matched
+    except Exception:
+        return False
+
+
+def _promote_tray_icon_async() -> None:
+    """Explorer 新建托盘设置项可能晚半拍：后台重试几秒，找到就把图标设为常显。"""
+    def run() -> None:
+        for _ in range(14):
+            if _promote_tray_icon_once():
+                return
+            time.sleep(0.5)
+    try:
+        import threading
+        threading.Thread(target=run, daemon=True, name="tray-promote").start()
+    except Exception:
+        pass
+
+
+def _win32_tray_balloon(title: str, msg: str) -> bool:
+    """用 Shell_NotifyIconW 修改托盘图标弹气泡（纯 Win32 模式）。"""
+    w32 = _WIN.get("w32_tray")
+    if not w32:
+        return False
+    try:
+        import ctypes
+        nid = w32["nid"]
+        nid.uFlags = 0x10       # NIF_INFO
+        nid.szInfoTitle = (title or "")[:63]
+        nid.szInfo = (msg or "")[:255]
+        nid.dwInfoFlags = 0x01  # NIIF_INFO
+        nid.uVersion = 0
+        ok = ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(nid))  # NIM_MODIFY
+        nid.uFlags = 0x07       # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        return bool(ok)
+    except Exception:
+        return False
+
+
+def _win32_tray_loop(url: str) -> bool:
+    """v499：纯 Win32 的 Shell_NotifyIconW 托盘（不依赖 pythonnet / .NET）。
+
+    别的电脑上 WinForms 托盘偶发初始化失败（CLR/WinForms 环境差异），关窗后就没有
+    托盘图标。这里用系统 API 自己建隐藏窗口 + 消息循环 + 气泡，只依赖 windows 自带的
+    user32/shell32，成功返回 True 并一直运行到托盘「退出」；失败返回 False 交给旧方案。
+    """
+    import ctypes
+    from ctypes import wintypes
+    import threading
+
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                    ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+    class NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("hWnd", wintypes.HWND),
+            ("uID", wintypes.UINT),
+            ("uFlags", wintypes.UINT),
+            ("uCallbackMessage", wintypes.UINT),
+            ("hIcon", ctypes.c_void_p),
+            ("szTip", wintypes.WCHAR * 128),
+            ("dwState", wintypes.DWORD),
+            ("dwStateMask", wintypes.DWORD),
+            ("szInfo", wintypes.WCHAR * 256),
+            ("uVersion", wintypes.UINT),
+            ("szInfoTitle", wintypes.WCHAR * 64),
+            ("dwInfoFlags", wintypes.DWORD),
+            ("guidItem", GUID),
+            ("hBalloonIcon", ctypes.c_void_p),
+        ]
+
+    class WNDCLASSEXW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.UINT),
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", WNDPROC),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", ctypes.c_void_p),
+            ("hIcon", ctypes.c_void_p),
+            ("hCursor", ctypes.c_void_p),
+            ("hbrBackground", ctypes.c_void_p),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+            ("hIconSm", ctypes.c_void_p),
+        ]
+
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.DefWindowProcW.restype = LRESULT
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.GetMessageW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.TranslateMessage.argtypes = [ctypes.c_void_p]
+    user32.DispatchMessageW.argtypes = [ctypes.c_void_p]
+    user32.DispatchMessageW.restype = LRESULT
+    user32.CreatePopupMenu.restype = ctypes.c_void_p
+    user32.AppendMenuW.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.LPCWSTR]
+    user32.TrackPopupMenu.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_int, wintypes.HWND, ctypes.c_void_p]
+    user32.TrackPopupMenu.restype = ctypes.c_int
+    user32.DestroyMenu.argtypes = [ctypes.c_void_p]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.RegisterWindowMessageW.restype = wintypes.UINT
+    shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+    ico_path = STATIC_DIR / "icon-h.ico"
+    if not ico_path.exists():
+        return False
+    hicon = user32.LoadImageW(None, str(ico_path), 1, 0, 0, 0x10)
+    if not hicon:
+        return False
+
+    def popup_menu(hwnd: int) -> None:
+        hmenu = user32.CreatePopupMenu()
+        if not hmenu:
+            return
+        user32.AppendMenuW(hmenu, 0x0, 1, "显示主窗口")
+        user32.AppendMenuW(hmenu, 0x0, 2, "退出 Han1meViewer")
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+        pt = POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(hwnd)
+        cmd = user32.TrackPopupMenu(hmenu, 0x0100 | 0x0002, pt.x, pt.y, 0, hwnd, None)
+        user32.PostMessageW(hwnd, 0, 0, 0, 0)
+        user32.DestroyMenu(hmenu)
+        if cmd == 1:
+            threading.Thread(target=lambda: _tray_show_window(None), daemon=True).start()
+        elif cmd == 2:
+            _tray_exit_edge_app()
+
+    taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+    state = {"hwnd": 0, "nid": None}
+
+    def wndproc(hwnd, msg, wparam, lparam):
+        try:
+            if msg == _W32_TRAY_MSG:
+                ev = lparam & 0xFFFF
+                if ev == 0x0205:        # WM_RBUTTONUP
+                    popup_menu(hwnd)
+                elif ev in (0x0202, 0x0201):  # WM_LBUTTONUP / DOWN -> 恢复窗口
+                    threading.Thread(target=lambda: _tray_show_window(None), daemon=True).start()
+            elif msg == taskbar_created and taskbar_created:
+                # 资源管理器重启后要把图标重新加回去
+                if state["nid"] is not None:
+                    shell32.Shell_NotifyIconW(0, ctypes.byref(state["nid"]))
+        except Exception as exc:
+            try:
+                _say(f"Win32 托盘回调失败：{exc}")
+            except Exception:
+                pass
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    wndproc_ref = WNDPROC(wndproc)
+    hinst = kernel32.GetModuleHandleW(None)
+    wc = WNDCLASSEXW()
+    wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+    wc.lpfnWndProc = wndproc_ref
+    wc.hInstance = hinst
+    wc.lpszClassName = _W32_TRAY_CLASS
+    atom = user32.RegisterClassExW(ctypes.byref(wc))
+    if not atom:
+        err = ctypes.get_last_error()
+        if err != 1410:         # ERROR_CLASS_ALREADY_EXISTS
+            _say(f"Win32 托盘注册窗口类失败：{err}")
+            return False
+    hwnd = user32.CreateWindowExW(0, _W32_TRAY_CLASS, _TRAY_TITLE, 0, 0, 0, 0, 0, None, None, hinst, None)
+    if not hwnd:
+        _say("Win32 托盘创建隐藏窗口失败")
+        return False
+    nid = NOTIFYICONDATAW()
+    nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+    nid.hWnd = hwnd
+    nid.uID = 1
+    nid.uFlags = 0x07           # NIF_MESSAGE | NIF_ICON | NIF_TIP
+    nid.uCallbackMessage = _W32_TRAY_MSG
+    nid.hIcon = hicon
+    nid.szTip = _TRAY_TITLE
+    if not shell32.Shell_NotifyIconW(0, ctypes.byref(nid)):  # NIM_ADD
+        _say("Win32 托盘 Shell_NotifyIconW 添加图标失败")
+        return False
+    state["hwnd"] = hwnd
+    state["nid"] = nid
+    _WIN["w32_tray"] = {"hwnd": hwnd, "nid": nid, "hicon": hicon, "wndproc": wndproc_ref}
+    _say("系统托盘已就绪（Win32）：左键恢复窗口，右键可显示主窗口或彻底退出")
+    _promote_tray_icon_async()
+    msg = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
+    return True
+
+
 def _edge_tray_loop(url: str) -> None:
     """Edge 回退窗口没有 pywebview 的 WinForms 消息循环，自己起一个 STA 线程挂托盘。"""
     if os.name != "nt" or _WIN.get("win") is not None:
@@ -11127,6 +11401,13 @@ def _edge_tray_loop(url: str) -> None:
         ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
     except Exception:
         pass
+    # v499：优先纯 Win32（不依赖 CLR/WinForms），失败再退回 WinForms
+    try:
+        if _win32_tray_loop(url):
+            return
+        _say("Win32 托盘不可用，改用 WinForms 托盘")
+    except Exception as exc:
+        _say(f"Win32 托盘启动失败，改用 WinForms 托盘：{exc}")
     try:
         import clr
         clr.AddReference("System.Windows.Forms")
@@ -11179,6 +11460,13 @@ def _edge_win_watch() -> None:
                 _WIN["edge_tip_shown"] = True
             except Exception:
                 pass
+        elif tray is None and not _WIN.get("edge_tip_shown"):
+            # v499：纯 Win32 托盘模式用 Shell_NotifyIconW 弹气泡
+            if _win32_tray_balloon(
+                "Han1meViewer 还在后台",
+                "正在托盘里继续运行；点红 H 图标恢复窗口，右键可彻底退出。",
+            ):
+                _WIN["edge_tip_shown"] = True
 
 
 class _WinApi:
