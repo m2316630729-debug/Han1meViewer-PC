@@ -4384,6 +4384,19 @@ html[data-theme="light"] .tc-tile .dl-pen:hover { background: var(--accent); col
 .tcf-results .tcf-viewsw.tcf-manview .tcf-vrow-bot .tcf-sortbox { margin-left: auto; margin-right: auto; flex: 0 0 auto; }
 .tcf-manview .tcf-vrow-bot .mini { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; white-space: nowrap; }
 .tcf-manview .tcf-vrow-bot .tcf-playall { flex: 0 0 auto; white-space: nowrap; }
+/* v492：标签筛选结果的工具栏：顶行视图按钮 + 结果内搜索框 + 排序，下方勾选操作与建合集/播放全部 */
+.tcf-results .tcf-viewsw.tcf-hitsw { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.tcf-hitsw .tcf-vrow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.tcf-hitsw .tcf-vrow-top { flex-wrap: wrap; }
+.tcf-hitsw .tcf-vrow-top > button { flex: 0 0 auto; white-space: nowrap; }
+.tcf-hitsw .tcf-vrow-top .dl-search { flex: 1 1 220px; min-width: 150px; height: 28px; }
+.tcf-hitsw .tcf-vrow-top .dl-search input { min-width: 0; width: 100%; }
+.tcf-results .tcf-viewsw.tcf-hitsw .tcf-vrow-top .tcf-sortbox { margin-left: auto; flex: 0 0 auto; }
+.tcf-hitsw .tcf-vrow-acts { flex: 0 0 auto; margin-left: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.tcf-results .tcf-viewsw.tcf-hitsw .tcf-vrow-acts { flex: 0 0 auto; }
+.tcf-hitsw .tcf-vrow-bot { flex-wrap: wrap; gap: 4px 6px; }
+.tcf-hitsw .tcf-vrow-bot .mini { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; white-space: nowrap; }
+.tcf-hitsw .tcf-vrow-bot .tcf-playall { flex: 0 0 auto; margin-left: auto; white-space: nowrap; }
 .tcf-noresult { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;
   padding: 22px 12px; margin-top: 8px; border: 1px dashed rgba(128,128,128,.45); border-radius: 10px; font-size: 13px; }
 .tcf-noresult-ico { font-size: 28px; opacity: .7; line-height: 1; }
