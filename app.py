@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v483"
+APP_VER = "v484"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -10581,8 +10581,34 @@ _WIN: dict[str, Any] = {}
 _TRAY_TITLE = "Han1meViewer PC"
 
 
+def _webview2_runtime_ok() -> bool:
+    """系统有没有 WebView2 Evergreen Runtime（便携包只带 Loader，不带运行时）。"""
+    if os.environ.get("HAN1ME_PC_FORCE_EDGE", "").strip() == "1":
+        return False
+    try:
+        import winreg
+    except Exception:
+        return False
+    clsid = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive, sub in (
+        (winreg.HKEY_LOCAL_MACHINE, clsid),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (winreg.HKEY_CURRENT_USER, clsid),
+    ):
+        try:
+            with winreg.OpenKey(hive, sub) as k:
+                pv, _ = winreg.QueryValueEx(k, "pv")
+                if pv and str(pv).strip() not in ("", "0.0.0.0"):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
 def _native_available() -> bool:
     """装了 pywebview + WebView2 运行时才能开自己的窗口。"""
+    if not _webview2_runtime_ok():
+        return False
     try:
         import webview  # noqa: F401
     except Exception:
@@ -11304,8 +11330,11 @@ def main() -> None:
             _run_native_window(url, port)
             return
         except Exception as exc:
-            _say(f"原生窗口起不来：{exc}")
-            sys.exit(1)
+            _say(f"原生窗口起不来，改用 Edge 窗口：{exc}")
+            if _alive(url):
+                import threading
+                _open_window(win_url, wait=True)
+                threading.Event().wait()
     if want_window:
         import threading
 

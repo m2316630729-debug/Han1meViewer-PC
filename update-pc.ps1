@@ -110,7 +110,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $src 'app.py'))) {
 }
 
 # 4) 只认这些：程序本体 + 静态资源 + 工具 + 这个更新脚本自己。data\ / runtime\ / 任何 json 都不碰
-$allowFiles = @('app.py', 'start.vbs', 'README-PC.md', '使用说明.txt', 'update-pc.ps1', '更新PC版.cmd')
+$allowFiles = @('app.py', 'start.vbs', '诊断启动.cmd', 'README-PC.md', '使用说明.txt', 'update-pc.ps1', '更新PC版.cmd')
 $allowDirs = @('static', 'tools')
 
 $ignored = @(Get-ChildItem -LiteralPath $src -Force |

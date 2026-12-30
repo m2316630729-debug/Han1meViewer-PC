@@ -11,7 +11,7 @@ cd /d <解压出来的目录>\Han1meViewer-PC
 py -3 app.py --window
 ```
 
-- `.lnk` 指向 `wscript.exe start.vbs`，由 `start.vbs` 优先用包内自带的 `runtime\python\pythonw.exe` 拉起 `app.py --window --quiet`（只有没有自带运行时的源码目录才回退系统 `pyw.exe`）——因此不装 Python 的电脑也能直接双击启动，而且只有应用窗口，没有黑色命令行窗口，也没有端口报错弹窗。
+- `.lnk` 指向 `wscript.exe start.vbs`，由 `start.vbs` 优先用包内自带的 `runtime\python\pythonw.exe` 拉起 `app.py --window --quiet`（只有没有自带运行时的源码目录才回退系统 `pyw.exe`）——因此不装 Python 的电脑也能直接双击启动，而且只有应用窗口，没有黑色命令行窗口，也没有端口报错弹窗。要是双击后程序没起来，`start.vbs` 会弹窗报退出码；没装 WebView2 运行时会自动退回 Edge 窗口；双击 `诊断启动.cmd` 可前台看具体报错，日志在 `data\app.log`。
 - **重复点任务栏图标 / 双击不会再开新窗口**：`app.py` 启动时先探测 8788，如果占端口的就是自己（打一下 `/api/settings` 能通），直接往 `/api/window/show` 发一条请求，让后台那份进程把窗口从托盘恢复并提到前面，本进程随即退出，全程不弹框。只有显式带 `--multi`（或环境变量 `HAN1ME_PC_MULTI=1`）启动才会弹框问一句，选「是」才从 8789 往上找空闲端口另开一份完全独立的实例（两个窗口各看各的）。
 - `--window`：开一个**内嵌 WebView2 的原生窗口**（pywebview + `.NET WinForms`），不再拉起外部 Edge、也不再需要 `--app=` 那种无边壳子。窗口可按 720×460 到整屏自由缩放，初始大小取工作区的 86%（本机 150% 缩放下约 1240×780 逻辑像素），大小/位置记在 `data/window.json`：**拖动或改完大小停 1.2 秒就落盘**，收进托盘时再存一次，所以哪怕进程被强杀，下次也是原样回来（位置允许为负，拖到屏幕左边外一半也能记住；最大化/最小化时不覆盖，保住上一次的普通尺寸）。点窗口关闭按钮或按 `Alt+F4` 只把窗口收进系统托盘，程序、内置服务和后台下载继续运行；左键点托盘图标恢复窗口，右键菜单可选「显示主窗口」或「退出 Han1meViewer」。
 - `--quiet`：无控制台模式，stdout/stderr 接到 `data/app.log`（超过 2MB 自动清空）。排查启动问题时先看这个文件。
@@ -1060,7 +1060,7 @@ async function api(path, opts) {
 | --- | --- |
 | 关程序 | 先调 `stop-pc.ps1`（按窗口标题发 `WM_CLOSE`），再按命令行兜底杀 `app.py` 进程 |
 | 解压 | 摊到 `.update-tmp\`，压包里多套一层同名目录也能认出来 |
-| 白名单 | 只拷 `app.py` / `start.vbs` / `static\` / `tools\` / `README-PC.md` / `使用说明.txt` / `update-pc.ps1` / `更新PC版.cmd`；`data\`、`runtime\`、任何 `*.json` **一律跳过** |
+| 白名单 | 只拷 `app.py` / `start.vbs` / `诊断启动.cmd` / `static\` / `tools\` / `README-PC.md` / `使用说明.txt` / `update-pc.ps1` / `更新PC版.cmd`；`data\`、`runtime\`、任何 `*.json` **一律跳过** |
 | 备份 | 旧版存到 `备份\<旧版本号>-<时间戳>\` |
 | 覆盖 | 文件直接换；目录先删后拷（`static\` 里被删掉的文件不会残留） |
 | 自检 | 用包内 `runtime\python\python.exe` 跑 `ast.parse`，语法不过就整份回滚 |
