@@ -2802,12 +2802,41 @@ function playLocal(x, opts) {
     }
   };
   if (baseQ) paintQueue();
-  // 视频参数：分辨率 / 编码 / 帧率 / 码率 / 时长 / 音轨 / 修改时间
+  // 视频参数：分辨率 / 编码 / 帧率 / 码率 / 时长 / 音轨 / 修改时间 + 标签
+  const localTagsBtn = document.getElementById('localTags');
+  const paintSoloTags = (tags) => {
+    const te = document.getElementById('soloMetaTags');
+    if (!te) return;
+    te.innerHTML = (tags || []).length
+      ? tags.map(t => `<span class="dl-tagchip on" data-tag="${esc(t)}" title="点一下编辑标签">${esc(_tagLabel(t))}</span>`).join('')
+        + '<button class="dl-tagchip meta-tag-add" title="编辑标签">＋</button>'
+      : '<button class="dl-tagchip meta-tag-add" title="给这个视频打标签">＋ 添加标签</button>';
+    te.querySelectorAll('[data-tag], .meta-tag-add').forEach(el => {
+      el.onclick = () => { if (localTagsBtn) localTagsBtn.click(); };
+    });
+  };
+  const refreshSoloTags = async () => {
+    let tags = Array.isArray(x.tags) ? x.tags.slice() : [];
+    paintSoloTags(tags);
+    try {
+      const r = await api('/api/download-tags?path=' + encodeURIComponent(x.path));
+      tags = r.tags || [];
+      x.tags = tags.slice();
+      paintSoloTags(tags);
+    } catch (e) {}
+  };
+  window.__soloPath = x.path;
+  window.__refreshSoloTags = refreshSoloTags;
+  const soloTagsRow = () => '<div class="meta-row"><span>标签</span><div class="meta-tags" id="soloMetaTags"><span class="hint">读取中…</span></div></div>';
   api(`/api/local-meta?path=${encodeURIComponent(x.path)}`)
     .then(m => {
       const el = document.getElementById('soloMeta');
       if (!el) return;
-      if (!m.width) { el.textContent = '（这台机器没有 ffprobe，读不出流参数）'; return; }
+      if (!m.width) {
+        el.innerHTML = '<div class="meta-row"><span>参数</span><b>（这台机器没有 ffprobe，读不出流参数）</b></div>' + soloTagsRow();
+        refreshSoloTags();
+        return;
+      }
       const rows = [
         ['分辨率', `${m.width} × ${m.height}`],
         ['编码', [m.vcodec, m.acodec && `音频 ${m.acodec}${m.asample ? ` ${Math.round(m.asample / 1000)}kHz` : ''}`].filter(Boolean).join(' + ')],
@@ -2817,16 +2846,19 @@ function playLocal(x, opts) {
         ['容器', m.container || (m.ext ? `.${m.ext.toUpperCase()}` : '')],
         ['修改', m.modified || ''],
       ].filter(r => r[1]);
-      el.innerHTML = rows.map(([k, v]) => `<div class="meta-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+      el.innerHTML = rows.map(([k, v]) => `<div class="meta-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') + soloTagsRow();
+      refreshSoloTags();
     })
-    .catch(() => { const el = document.getElementById('soloMeta'); if (el) el.textContent = '参数读取失败'; });
+    .catch(() => {
+      const el = document.getElementById('soloMeta');
+      if (el) { el.innerHTML = '<div class="meta-row"><span>参数</span><b>参数读取失败</b></div>' + soloTagsRow(); refreshSoloTags(); }
+    });
   const post = (ep, body) => api(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                        body: JSON.stringify(body) }).catch(e => toast(e.message));
-  const localTagsBtn = document.getElementById('localTags');
   if (localTagsBtn) localTagsBtn.onclick = async () => {
     let tags = [];
     try { const r = await api('/api/download-tags?path=' + encodeURIComponent(x.path)); tags = r.tags || []; } catch (e) {}
-    openDlTagPop({ path: x.path, title: x.title || x.name, tags: tags }, localTagsBtn, () => {});
+    openDlTagPop({ path: x.path, title: x.title || x.name, tags: tags }, localTagsBtn, refreshSoloTags);
   };
   document.getElementById('localFolder').onclick = () => post('/api/open-folder', { path: x.path });
   document.getElementById('localOpen').onclick = () => post('/api/open-file', { path: x.path });
@@ -3906,6 +3938,7 @@ function showDlCtx(rec, ev) {
   const busyAll = st.live || st.queued || st.paused;
   const items = [
     ['play', `▶ 播放`, !ready],
+    ['tags', `🏷 标签`, false, '查看 / 添加 / 删除这个视频的标签'],
     ['site', `🌐 原界面`, !rec.code, '打开这部影片的详情页'],
     ['folder', `📂 文件夹`, false, '打开所在文件夹'],
     ['open', `打开`, !ready, '用系统默认播放器打开'],
@@ -3992,6 +4025,13 @@ async function dlCtxAct(act, rec, btn) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   if (act === 'play') { closeDlCtx(); playLocal(rec); return; }
+  if (act === 'tags') {
+    closeDlCtx();
+    const after = (window.__soloPath === rec.path && typeof window.__refreshSoloTags === 'function')
+      ? window.__refreshSoloTags : null;
+    openDlTagPop(rec, btn, after);
+    return;
+  }
   if (act === 'site') {
     closeDlCtx();
     if (rec.code) openVideo(rec.code); else toast('这条下载没有记录影片编号');
@@ -4498,17 +4538,24 @@ async function openDlTagPop(x, btn, afterSave) {
   }
   paintAll();
   // 内容填完后再量尺寸定位（量早了高度偏小、弹框会溢出画面外）
-  const r = btn.getBoundingClientRect();
+  // 右键菜单点进来时原按钮已经被关掉，这时居中弹，别贴到左上角
+  const r = btn && btn.isConnected ? btn.getBoundingClientRect() : null;
   const pw = pop.offsetWidth, ph = pop.offsetHeight;
   const gap = 6, edge = 8;
-  // 横向：优先贴按钮左边，右边放不下就往左挪，最后夹回视口
-  let left = r.left;
-  if (left + pw > window.innerWidth - edge) left = window.innerWidth - pw - edge;
-  left = Math.max(edge, Math.min(left, window.innerWidth - pw - edge));
-  // 纵向：下方空间够就放下面，不够就翻到按钮上方，再夹回视口
-  let top = r.bottom + gap;
-  if (top + ph > window.innerHeight - edge && r.top - gap - ph >= edge) top = r.top - gap - ph;
-  top = Math.max(edge, Math.min(top, Math.max(edge, window.innerHeight - ph - edge)));
+  let left, top;
+  if (r) {
+    // 横向：优先贴按钮左边，右边放不下就往左挪，最后夹回视口
+    left = r.left;
+    if (left + pw > window.innerWidth - edge) left = window.innerWidth - pw - edge;
+    left = Math.max(edge, Math.min(left, window.innerWidth - pw - edge));
+    // 纵向：下方空间够就放下面，不够就翻到按钮上方，再夹回视口
+    top = r.bottom + gap;
+    if (top + ph > window.innerHeight - edge && r.top - gap - ph >= edge) top = r.top - gap - ph;
+    top = Math.max(edge, Math.min(top, Math.max(edge, window.innerHeight - ph - edge)));
+  } else {
+    left = Math.max(edge, Math.round((window.innerWidth - pw) / 2));
+    top = Math.max(edge, Math.round((window.innerHeight - ph) / 2));
+  }
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
 }

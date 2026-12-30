@@ -1354,6 +1354,11 @@ html[data-theme="light"] .watch:not(.watch-solo) > .side-peek:hover { background
 
 .meta-row b { font-weight:600; color:#fff; font-variant-numeric:tabular-nums; }
 
+.meta-row .meta-tags { display:flex; flex-wrap:wrap; gap:5px; align-items:center; min-width:0; }
+.meta-row .meta-tags .dl-tagchip { flex:0 0 auto; font-size:calc(12px * var(--ui-fs, 1)); }
+.meta-row .meta-tags .meta-tag-add { color:var(--muted); background:transparent; border-style:dashed; }
+.meta-row .meta-tags .meta-tag-add:hover { color:#6cf; border-color:#6cf; }
+
 /* 窗口很扁时 --vh-130px 会算出几十像素，右栏连抬头都塞不下，看起来就是「清单没了」。
    给个下限：再矮也留 240px，正文由外层 #view 滚。 */
 .watch-side { min-width:0; position:static; top:auto; max-height:max(240px, calc(var(--vh) - 130px)); overflow-y:auto; padding-right:4px; }
