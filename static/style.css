@@ -742,10 +742,10 @@ html[data-theme="light"] .dl-search-clear:hover { background:#00000022; color:#0
 
 .dl-viewsw-main button { padding:6px 12px; font-size:calc(12px * var(--ui-fs, 1)); }
 
-/* 下载页工具栏最右那一列：上一行「▦ 方块 / ≡ 列表」，下一行「合集内视图」。
+/* 下载页工具栏最右那一列：第一行「▦ 方块 / ≡ 列表」，第二行「合集内视图」，第三行「排序」。
    上一行要跟左边那排功能按钮（下载目录 / 清缓存 / 批量选择 / 全部视频）落在同一条线上，
    所以 .dl-actions 改成顶部对齐 —— 整列比按钮高，居中会把这一行顶到按钮上方去。
-   下一行（合集内视图）照旧挂在它下面，右缘对齐。 */
+   下面两行（合集内视图 / 排序）照旧挂在它下面，右缘对齐。 */
 .dl-top .dl-actions { align-items:flex-start; }
 .dl-top .dl-actions > .dl-right { margin-left:auto; display:flex; flex-direction:column;
   align-items:flex-end; gap:6px; flex:0 0 auto; }

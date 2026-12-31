@@ -7001,10 +7001,17 @@ async function renderDownloads(prefetched) {
   const playCollBtn = !multiActive && inAuthor && items.length
     ? `<button class="mini dl-playall" id="dlPlayColl" title="按当前的排序，把这个合集从头连着播">▶ 播放合集</button>`
     : '';
+  const sortOpen = !!state.dlSortOpen;
+  const sortBar = !multiActive && items.length > 1 ? `<div class="dl-vswbox${sortOpen ? ' open' : ''}" id="dlSortBox">
+      <button id="dlSortToggle" class="dl-vs-toggle${sortOpen ? ' open' : ''}" title="排当前这一页；每个合集各自记自己的排序，不跟别的合集同步"><span>排序</span><i class="dl-vs-cur">${esc(dlSortLabel(sortMode))}</i><b class="dl-vs-caret">▾</b></button>
+      <div class="dl-vs-pop" id="dlSortPop" role="menu">
+        ${DL_SORTS.map(([v, label]) => `<button data-sort="${v}" class="${sortMode === v ? 'on' : ''}">${esc(label)}</button>`).join('')}
+      </div>
+    </div>` : '';
   // 「合集内视图」和「方块 / 列表」是一回事（都只改这一屏怎么排），
-  // 所以摞成一列贴最右：上一行方块 / 列表（天天点的），下一行合集内视图（偶尔才改），右缘对齐。
+  // 所以摞成一列贴最右：第一行方块 / 列表，第二行合集内视图，第三行排序，右缘对齐。
   const rightStack = viewSwitch
-    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}</div>`
+    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}${sortBar}</div>`
     : '';
   // 摊平列表：同一个合集的文件挨在一起，但不画抬头、不分类型
   const flatList = flatMode ? dlSorted(shown, sortMode) : [];
@@ -7061,13 +7068,6 @@ async function renderDownloads(prefetched) {
       : (showTiles
         ? (groups.size ? `<div class="dl-tiles">${tileHtml}</div>` : `<div class="empty">这个类型下还没有下载。</div>`)
         : (groups.size ? groupHtml : `<div class="empty">这个类型下还没有下载。</div>`)));
-  const sortOpen = !!state.dlSortOpen;
-  const sortBar = !multiActive && items.length > 1 ? `<div class="dl-vswbox${sortOpen ? ' open' : ''}" id="dlSortBox">
-      <button id="dlSortToggle" class="dl-vs-toggle${sortOpen ? ' open' : ''}" title="排当前这一页；每个合集各自记自己的排序，不跟别的合集同步"><span>排序</span><i class="dl-vs-cur">${esc(dlSortLabel(sortMode))}</i><b class="dl-vs-caret">▾</b></button>
-      <div class="dl-vs-pop" id="dlSortPop" role="menu">
-        ${DL_SORTS.map(([v, label]) => `<button data-sort="${v}" class="${sortMode === v ? 'on' : ''}">${esc(label)}</button>`).join('')}
-      </div>
-    </div>` : '';
   const searchBar = multiActive ? '' : `<div class="dl-search${q ? ' on' : ''}" id="dlSearchBox">
       <i class="dl-search-ico">🔍</i>
       <input id="dlSearchInput" type="search" spellcheck="false" autocomplete="off"
@@ -7112,7 +7112,6 @@ async function renderDownloads(prefetched) {
   view.innerHTML = `<div class="dl-top"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
     <div class="dl-actions">
     ${searchBar}
-    ${sortBar}
     <button class="mini" id="dlRoot" title="打开 data\\downloads 总目录">📂 下载目录</button>
     <button class="mini" id="dlCleanupTop" title="扫一遍下载目录，把失败/中断残留的分片缓存（.pN 等）删掉；正在下载的不碰">🧹 清缓存</button>
     ${items.length ? `<button class="mini${dlSelMode ? ' on' : ''}" id="dlSelToggle" title="${dlSelMode ? '退出选择模式' : '打开后每张卡左上角有勾选框，可以一次删掉 / 取消一批'}">☑ 批量选择</button>` : ''}
