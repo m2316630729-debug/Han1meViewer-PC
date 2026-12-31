@@ -6872,6 +6872,9 @@ async function renderDownloads(prefetched) {
   // 一键收起 / 展开：列表视图下所有合集的展开状态。全收着就显示「列表全部展开」，否则显示「列表全部收起」
   const groupKeys = [...groups.keys()];
   const allShut = groupKeys.length > 0 && groupKeys.every(k => dlCollapsed.has(k));
+  // v514：下载管理页的「列表全部展开/收起」和「全部播放」统一移到右侧控件列，
+  // 左侧只保留搜索与功能按钮、页签，不再出现「全部播放」单独占一行或按钮横在右列左边。
+  const compactDlTop = scope === 'all';
   const collapseAll = (!inAuthor && !state.dlFlat && !showTiles && groupKeys.length > 1)
     ? `<button class="mini" id="dlCollapseAll" data-shut="${allShut ? 1 : 0}" title="${allShut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头'}">${allShut ? '▸ 列表全部展开' : '▾ 列表全部收起'}</button>`
     : '';
@@ -6880,7 +6883,7 @@ async function renderDownloads(prefetched) {
       <button class="dl-page${state.dlPage === 'done' ? ' on' : ''}" data-dlpage="done">✓ 已完成<small>${doneN}</small></button>
       <button class="dl-page${state.dlPage === 'busy' ? ' on' : ''}" data-dlpage="busy">⏬ 下载中<small>${active}</small></button>
       <button class="dl-page${state.dlPage === 'tagcoll' ? ' on' : ''}" data-dlpage="tagcoll" title="按视频的标签自动归堆，也可以手工挑视频建">🗂 按标签组合集</button>
-      ${collapseAll}
+      ${compactDlTop ? '' : collapseAll}
     </div>`
     : '';
   const selN = dlSel.size;
@@ -7000,6 +7003,7 @@ async function renderDownloads(prefetched) {
   const playAllDoneBtn = !multiActive && state.dlPage === 'done' && playAllQueue.length
     ? `<button class="mini dl-playall" id="dlPlayAllDone" title="${directOnlyPlayAll ? '按当前的排序，只把当前这个大合集自己的视频从头连着播（不含子合集）' : '按当前的排序，把这一屏所有下好的片子从头连着播'}">▶ 全部播放（${playAllQueue.length}）</button>`
     : '';
+  const playAllInActions = compactDlTop ? '' : playAllDoneBtn;
   // 「列表 / 方块」统一放在每行的最右端：顶层在「📂 下载目录」右边、合集抬头在「📂 文件夹」右边
   const viewSwitch = !multiActive && items.length
     ? `<div class="dl-viewsw dl-viewsw-main">
@@ -7021,7 +7025,7 @@ async function renderDownloads(prefetched) {
   // 「合集内视图」和「方块 / 列表」是一回事（都只改这一屏怎么排），
   // 所以摞成一列贴最右：第一行方块 / 列表，第二行合集内视图，第三行排序，右缘对齐。
   const rightStack = viewSwitch
-    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}${sortBar}</div>`
+    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}${sortBar}${compactDlTop ? (q ? '' : collapseAll) + playAllDoneBtn : ''}</div>`
     : '';
   // 摊平列表：同一个合集的文件挨在一起，但不画抬头、不分类型
   const flatList = flatMode ? dlSorted(shown, sortMode) : [];
@@ -7121,7 +7125,6 @@ async function renderDownloads(prefetched) {
   });
   // v513：下载管理页（非外链页）把右侧视图列与左侧按钮/页签分成两列。
   // 以前右侧三行撑高了整条工具栏，左边按钮和下方「已完成 / 下载中」之间空出一大块。
-  const compactDlTop = scope === 'all';
   view.innerHTML = `<div class="dl-top${compactDlTop ? ' dl-top-compact' : ''}"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
     <div class="dl-actions">
     ${searchBar}
@@ -7131,7 +7134,7 @@ async function renderDownloads(prefetched) {
     ${linkLive ? `<button class="mini on" id="dlGoLink" title="外部链接下载有任务在跑，点一下去那一页看">🔗 外部链接下载 下载中 ${linkLive}</button>` : ''}
     ${flatBtn}
     ${dlMultiBtn}
-    ${playAllDoneBtn}
+    ${playAllInActions}
     ${compactDlTop ? '' : rightStack}</div>
     ${compactDlTop ? rightStack + pageBar : ''}
     </div>`

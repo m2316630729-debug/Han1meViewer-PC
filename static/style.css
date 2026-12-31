@@ -774,12 +774,16 @@ html[data-theme="light"] .dl-search-clear:hover { background:#00000022; color:#0
   .dl-top-compact > h1 { order:1; flex:0 0 auto; width:100%; }
   .dl-top-compact > .dl-actions { order:2; flex:0 0 auto; width:100%; }
   .dl-top-compact > .dl-pages { order:3; flex:0 0 auto; width:100%; margin:0 0 8px; }
-  .dl-top-compact > .dl-right { order:4; flex:0 0 auto; align-self:flex-end; }
+  .dl-top-compact > .dl-right { order:4; flex:0 0 auto; align-self:flex-end; max-width:100%;
+    flex-direction:row; flex-wrap:wrap; justify-content:flex-end; align-items:center;
+    column-gap:8px; row-gap:6px; }
 }
 
 /* v513：下载内容本身在窄窗也跟着让位，不把标题和操作按钮挤成竖排单字。
-   分组抬头允许换行；列表行把「参数」和「操作」落到下一行，全部按钮保持整词。 */
-@media (max-width: 680px) {
+   分组抬头允许换行；列表行把「参数」和「操作」落到下一行，全部按钮保持整词。
+   v514：侧栏固定占 240px，760～1000px 的窗口里内容列已经不够排整行抬头/参数，
+   所以在 1100px 以下就提前换行，避免项目名截成一个字、按钮竖排。 */
+@media (max-width: 1100px) {
   .dl-group .dl-ghead { flex-wrap:wrap; row-gap:6px; }
   .dl-group .dl-ghead .dl-who { flex:0 1 auto; min-width:0; white-space:normal; overflow-wrap:anywhere; }
   .dl-group .dl-ghead .dl-who.is-title { max-width:100%; white-space:normal; }
