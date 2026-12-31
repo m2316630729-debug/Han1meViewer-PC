@@ -247,14 +247,38 @@ function _dlCacheLive(d) {
   return (d.items || []).some(x => typeof x.status === 'string'
     && (x.status.startsWith('downloading') || x.status === 'queued'));
 }
+let _dlApiInflight = null;
 async function dlApiGet(force) {
   const now = Date.now();
   const live = _dlCacheLive(_dlApiCache.data);
   // 下载中仍然紧跟进度；空闲时保留下载目录结果，切页面回来不再每次重扫 600+ 文件
   if (!force && _dlApiCache.data && now - _dlApiCache.at < (live ? 800 : 20000)) return _dlApiCache.data;
-  const d = await api('/api/downloads');
-  _dlApiCache = { at: Date.now(), data: d };
-  return d;
+  // 连续快点几次侧栏时共用同一次后端请求，别让 900+ 条目录扫描叠成一堆
+  if (_dlApiInflight && !force) return _dlApiInflight;
+  const work = (async () => {
+    let timer = null;
+    const req = api('/api/downloads');
+    let d;
+    try {
+      // 大盘下载中重扫会很慢：超过 3 秒先用上一份缓存让页面立刻切过去，
+      // 后台请求回来后照常刷新缓存，下一次重画就是最新结果。
+      d = await Promise.race([
+        req,
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 3000); })
+      ]);
+    } catch (e) {
+      if (e.message === 'timeout') {
+        if (_dlApiCache.data) return _dlApiCache.data;
+        // 首次打开、还没有旧缓存：再多等一会儿，别把「读取慢」显示成「读取失败：timeout」
+        try { d = await req; }
+        catch (e2) { throw new Error('下载库读取超时，请稍后再试'); }
+      } else throw e;
+    } finally { clearTimeout(timer); }
+    _dlApiCache = { at: Date.now(), data: d };
+    return d;
+  })().finally(() => { if (_dlApiInflight === work) _dlApiInflight = null; });
+  _dlApiInflight = work;
+  return work;
 }
 // 下载页先用旧列表即时响应，再在后台核对；列表真的变了才带着新数据安静重画一次
 function _dlBgSig(d) {
@@ -6291,6 +6315,11 @@ async function renderDownloads(prefetched) {
   const myView = viewSeq;   // 除了下载页自己的重画序号，还要认「整页已经切走了」
   let d = prefetched || null;
   let staleShown = false;
+  // 从别的页面刚点进来时先给一个明确的过渡态，避免后端扫描目录的几秒里
+  // 侧栏已经高亮「下载」但主内容仍停在上一页，看起来像「点了没反应」。
+  if (!d && !document.querySelector('.dl-top')) {
+    view.innerHTML = `<h1>${state.dlScope === 'link' ? '🔗 外部链接下载' : '📥 下载管理'}</h1><div class="loading">正在读取下载库…</div>`;
+  }
   if (!d) {
     const c = _dlApiCache.data;
     const age = Date.now() - _dlApiCache.at;

@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v501"
+APP_VER = "v502"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -10999,6 +10999,7 @@ def _tray_exit_app(win: Any = None) -> bool:
     if win is None:
         return False
     _WIN["tray_exit"] = True
+    _say("从托盘退出（原生窗口）")
     try:
         win.destroy()
         return True
@@ -11390,7 +11391,10 @@ def _win32_tray_loop(url: str, native: bool = False) -> bool:
         user32.GetCursorPos(ctypes.byref(pt))
         user32.SetForegroundWindow(hwnd)
         cmd = user32.TrackPopupMenu(hmenu, 0x0100 | 0x0002, pt.x, pt.y, 0, hwnd, None)
-        user32.PostMessageW(hwnd, 0, 0, 0, 0)
+        _say(f"托盘菜单命令={cmd}")
+        # TPM_RETURNCMD 下 TrackPopupMenu 直接返回菜单项 ID，不需要再投递空消息；
+        # 以前这里多写了 5 个参数的 PostMessageW（必须是 4 个），抛 ctypes.ArgumentError
+        # 导致下面 cmd==1/2 的「显示主窗口 / 退出」两分支永远不会执行。
         user32.DestroyMenu(hmenu)
         if cmd == 1:
             threading.Thread(target=lambda: _tray_show_window(None), daemon=True).start()
@@ -11410,6 +11414,7 @@ def _win32_tray_loop(url: str, native: bool = False) -> bool:
     def wndproc(hwnd, msg, wparam, lparam):
         try:
             if msg == _W32_TRAY_MSG:
+                _say(f"托盘收到消息 wparam={wparam} lparam={lparam}")
                 ev = lparam & 0xFFFF
                 if ev == 0x0205:        # WM_RBUTTONUP
                     popup_menu(hwnd)
