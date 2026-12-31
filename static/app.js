@@ -27,6 +27,66 @@ const _qFromName = n => {
   const q = m[1].toLowerCase();
   return q === '4k' ? '2160p' : q;
 };
+// v506：同一部影片的多个清晰度版本（「多清晰度」按钮用）。
+const _dlQualityOf = x => {
+  const raw = String((x && x.quality) || '').trim().toLowerCase();
+  if (raw) return raw === '4k' ? '2160p' : raw;
+  return _qFromName((x && (x.name || x.title)) || '') || '未知清晰度';
+};
+const _dlQualityRank = q => {
+  const s = String(q || '').toLowerCase();
+  if (s === '4k') return 2160;
+  const m = s.match(/(\d{3,4})/);
+  return m ? Number(m[1]) : 0;
+};
+const _dlQualityLabel = q => {
+  const s = String(q || '').toLowerCase();
+  if (!s || s === '未知清晰度') return '清晰度未知';
+  if (s === '2160p' || s === '4k') return '4K';
+  return s.toUpperCase();
+};
+const _dlParentFolder = x => {
+  const fp = String((x && x.folder) || '').trim();
+  if (fp) return fp;
+  const p = String((x && x.path) || '').replace(/[\\/]+$/, '');
+  const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  if (i <= 0) return '';
+  const rest = p.slice(0, i);
+  const j = Math.max(rest.lastIndexOf('\\'), rest.lastIndexOf('/'));
+  return j >= 0 ? rest.slice(j + 1) : rest;
+};
+function buildDlMultiGroups(items) {
+  const map = new Map();
+  (items || []).forEach(x => {
+    if (!x || String(x.status) !== 'done' || x.exists === false) return;
+    const title = _dlNormTitle(x.title || x.name || '');
+    if (!title) return;
+    const author = String(x.author || '').trim();
+    const folder = _dlParentFolder(x);
+    const who = (author || folder || '未归类').trim();
+    const key = `${who.toLowerCase()}||${title}`;
+    let g = map.get(key);
+    if (!g) {
+      g = { key, who, title: String(x.title || '').trim() || String(x.name || title).replace(/\.(mp4|mkv|ts|avi|flv|webm)$/i, '').replace(/[_\s]*(2160p|1080p|720p|480p|360p|4k)$/i, '') || title, genre: String(x.genre || '').trim() || '未分类', items: [], qualities: new Set(), bytes: 0 };
+      map.set(key, g);
+    }
+    g.items.push(x);
+    g.qualities.add(_dlQualityOf(x));
+    g.bytes += Number(x.size) || 0;
+  });
+  const out = [];
+  map.forEach(g => {
+    if (g.qualities.size < 2) return;
+    // 同一路径只列一次；按清晰度从高到低，其次按大小从大到小。
+    const seen = new Set();
+    g.items = g.items.filter(x => { const k = String(x.path || ''); if (seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b) => _dlQualityRank(_dlQualityOf(b)) - _dlQualityRank(_dlQualityOf(a)) || (Number(b.size) || 0) - (Number(a.size) || 0));
+    g.bytes = g.items.reduce((s, x) => s + (Number(x.size) || 0), 0);
+    out.push(g);
+  });
+  out.sort((a, b) => String(a.title).localeCompare(String(b.title), 'zh') || String(a.who).localeCompare(String(b.who), 'zh'));
+  return out;
+}
 const dlLibFor = (code, title) => {
   const m = _dlLibByCode || new Map();
   const byCode = m.get(String(code == null ? '' : code));
@@ -472,28 +532,141 @@ function gridHtml(items, extra) {
     : `<div class="empty">这里还没有内容</div>`;
 }
 
-function pagerHtml(d, go) {
-  if (!d || !d.maxPage || d.maxPage <= 1) return '';
-  const cur = d.page || 1, max = d.maxPage;
-  const opts = [];
-  for (let p = 1; p <= max; p++) opts.push(`<option value="${p}"${p === cur ? ' selected' : ''}>第 ${p} 页</option>`);
+// v506：自定义每页显示多少条。0 / 未设置 = 沿用站点原来的每页条数。
+const LIST_PAGE_SIZE_KEY = 'listPageSize_v1';
+const LIST_PAGE_MAX = 200;
+const LIST_PAGE_CACHE = new Map();
+const LIST_PAGE_TTL = 60000;
+function listPageSizePref() {
+  try {
+    const raw = String(localStorage.getItem(LIST_PAGE_SIZE_KEY) || '').trim();
+    if (!raw) return 0;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 1 && n <= LIST_PAGE_MAX ? n : 0;
+  } catch (e) { return 0; }
+}
+function setListPageSizePref(n) {
+  try {
+    if (!n) { localStorage.removeItem(LIST_PAGE_SIZE_KEY); return; }
+    localStorage.setItem(LIST_PAGE_SIZE_KEY, String(n));
+  } catch (e) {}
+}
+// 本机数组（例如未登录的观看历史）也按同一份每页条数切片；没设置时返回 null 沿用旧样。
+function localListPage(items, page) {
+  const n = listPageSizePref();
+  if (!n) return null;
+  const all = Array.isArray(items) ? items : [];
+  const total = all.length;
+  const maxPage = Math.max(1, Math.ceil(total / n));
+  const lp = Math.max(1, Math.min(maxPage, parseInt(page, 10) || 1));
+  return { items: all.slice((lp - 1) * n, lp * n), page: lp, maxPage, _total: total, _pageSize: n };
+}
+// 每页条数大于站点接口的一页时，把接口的几页拼起来再按条数切片。
+// 只有「这一屏要显示的结果」受条数控制，接口、收藏等业务数据不改。
+async function loadPagedView(key, page, fetchPage, opts = {}) {
+  const want = Math.max(1, parseInt(page, 10) || 1);
+  const n = opts.noSize ? 0 : listPageSizePref();
+  if (!n) { LIST_PAGE_CACHE.delete(key); return fetchPage(want); }
+  let ent = LIST_PAGE_CACHE.get(key);
+  if (opts.fresh || !ent || Date.now() - ent.at > LIST_PAGE_TTL || ent.size !== n) {
+    ent = { at: Date.now(), size: n, pages: new Map(), inflight: new Map() };
+    LIST_PAGE_CACHE.set(key, ent);
+    while (LIST_PAGE_CACHE.size > 12) LIST_PAGE_CACHE.delete(LIST_PAGE_CACHE.keys().next().value);
+  }
+  const loadUp = u => {
+    if (ent.pages.has(u)) return Promise.resolve(ent.pages.get(u));
+    if (ent.inflight.has(u)) return ent.inflight.get(u);
+    const p = Promise.resolve().then(() => fetchPage(u)).then(r => {
+      ent.pages.set(u, r); ent.inflight.delete(u); ent.at = Date.now(); return r;
+    }).catch(e => { ent.inflight.delete(u); throw e; });
+    ent.inflight.set(u, p);
+    return p;
+  };
+  const first = await loadUp(1);
+  const maxUp = Math.max(1, parseInt(first.maxPage, 10) || 1);
+  const firstItems = Array.isArray(first.items) ? first.items : [];
+  const finish = (items, total, origMax) => {
+    const totalNum = Number.isFinite(Number(total)) ? Number(total) : items.length;
+    const localMax = Math.max(1, Math.ceil(totalNum / n));
+    const lp = Math.max(1, Math.min(localMax, want));
+    const start = (lp - 1) * n;
+    return Object.assign({}, first, {
+      items: items.slice(start, start + n), page: lp, maxPage: localMax,
+      _total: totalNum, _pageSize: n, _origMaxPage: origMax,
+    });
+  };
+  if (maxUp === 1 || first.logged_in === false) {
+    LIST_PAGE_CACHE.delete(key);
+    return finish(firstItems, first.total, 1);
+  }
+  let last = first;
+  try { last = await loadUp(maxUp); } catch (e) { last = first; }
+  const lastItems = Array.isArray(last.items) ? last.items : [];
+  // 站点每页条数固定：用首页定步长，尾页实际条数算总数。
+  const K = firstItems.length || lastItems.length || 30;
+  const total = Math.max(0, (maxUp - 1) * K + (lastItems.length || (last === first ? firstItems.length : 0)));
+  const localMax = Math.max(1, Math.ceil(total / n));
+  const lp = Math.max(1, Math.min(localMax, want));
+  const start = (lp - 1) * n, end = start + n;
+  const out = [];
+  for (let u = 1; u <= maxUp; u++) {
+    const pgStart = (u - 1) * K;
+    if (pgStart + K <= start) continue;
+    if (pgStart >= end) break;
+    const data = u === 1 ? first : (u === maxUp ? last : await loadUp(u));
+    const arr = Array.isArray(data.items) ? data.items : [];
+    const from = Math.max(0, start - pgStart);
+    const to = Math.min(arr.length, end - pgStart);
+    for (let i = from; i < to; i++) out.push(arr[i]);
+  }
+  return Object.assign({}, first, {
+    items: out, page: lp, maxPage: localMax, _total: total, _pageSize: n, _origMaxPage: maxUp,
+  });
+}
+function pagerHtml(d, go, opts = {}) {
+  if (!d) return '';
+  const max = Math.max(1, parseInt(d.maxPage, 10) || 1);
+  const pref = listPageSizePref();
+  const showSize = !opts.noSize;
+  const cur = Math.max(1, Math.min(max, parseInt(d.page, 10) || 1));
+  const shownCount = Array.isArray(d.items) ? d.items.length : 0;
+  const total = d._total != null ? d._total : shownCount;
+  // 默认条数且只有一页的旧列表不再显示整条分页；但「每页条数」控件要一直能找到，
+  // 否则一页装得下的列表（或本机历史一次返回全部）就没地方把它调少了。
+  if (showSize && max <= 1 && !shownCount && !pref) return '';
+  if (!showSize && max <= 1) return '';
+  const info = d._pageSize
+    ? `第 ${cur} / ${max} 页 · 本页 ${shownCount} 条 · 共 ${total} 条`
+    : (max > 1 ? `第 ${cur} / ${max} 页` : `共 ${total} 条`);
+  const sizeCtl = showSize
+    ? `<span class="pg-jump pg-size" title="设置列表每页显示多少条（1～200），留空或填 0 恢复默认；只影响显示，不会多下载或改动数据"><span>每页</span><input type="number" class="pg-size-num" min="1" max="${LIST_PAGE_MAX}" step="1" inputmode="numeric" placeholder="默认" value="${pref || ''}" aria-label="每页显示条数" /><span>条</span><button type="button" class="pg-size-go">应用</button></span>`
+    : '';
+  if (max <= 1) {
+    // 只有一页时不必摆一排不能用的翻页按钮，只留总数和每页条数设置。
+    return `<div class="pagination"><span>${info}</span>${sizeCtl}</div>`;
+  }
+  const listOpts = [];
+  for (let p = 1; p <= max; p++) listOpts.push(`<option value="${p}"${p === cur ? ' selected' : ''}>第 ${p} 页</option>`);
   return `<div class="pagination">
     <button data-page="${Math.max(1, cur - 1)}" ${cur <= 1 ? 'disabled' : ''}>上一页</button>
-    <span>第 ${cur} / ${max} 页</span>
+    <span>${info}</span>
     <button data-page="${Math.min(max, cur + 1)}" ${cur >= max ? 'disabled' : ''}>下一页</button>
-    <span class="pg-jump"><select class="pg-sel">${opts.join('')}</select></span>
+    <span class="pg-jump"><select class="pg-sel">${listOpts.join('')}</select></span>
     <span class="pg-jump"><input type="number" class="pg-num" min="1" max="${max}" placeholder="页码" /><button class="pg-go" data-max="${max}">跳转</button></span>
+    ${sizeCtl}
   </div>`;
 }
 function bindPager(go) {
-  view.querySelectorAll('.pagination [data-page]').forEach(b => {
+  const pg = view.querySelector('.pagination');
+  if (!pg) return;
+  pg.querySelectorAll('[data-page]').forEach(b => {
     b.onclick = () => { if (!b.disabled) go(Number(b.dataset.page)); };
   });
   // 下拉直达 + 输入页码跳转
-  const sel = view.querySelector('.pagination .pg-sel');
+  const sel = pg.querySelector('.pg-sel');
   if (sel) sel.onchange = () => go(Number(sel.value));
-  const num = view.querySelector('.pagination .pg-num');
-  const goBtn = view.querySelector('.pagination .pg-go');
+  const num = pg.querySelector('.pg-num');
+  const goBtn = pg.querySelector('.pg-go');
   if (goBtn && num) {
     const jump = () => {
       const max = Number(goBtn.dataset.max) || 1;
@@ -502,6 +675,30 @@ function bindPager(go) {
     };
     goBtn.onclick = jump;
     num.onkeydown = e => { if (e.key === 'Enter') jump(); };
+  }
+  const sizeGo = pg.querySelector('.pg-size-go');
+  const sizeNum = pg.querySelector('.pg-size-num');
+  if (sizeGo && sizeNum) {
+    const applySize = () => {
+      const raw = String(sizeNum.value == null ? '' : sizeNum.value).trim();
+      if (!raw || Number(raw) === 0) {
+        setListPageSizePref(0);
+        toast('已恢复默认每页条数');
+        go(1);
+        return;
+      }
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > LIST_PAGE_MAX) {
+        toast(`每页条数请填 1～${LIST_PAGE_MAX} 的整数（留空恢复默认）`);
+        try { sizeNum.focus(); sizeNum.select(); } catch (e) {}
+        return;
+      }
+      setListPageSizePref(n);
+      toast(`已设为每页显示 ${n} 条`);
+      go(1);
+    };
+    sizeGo.onclick = applySize;
+    sizeNum.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); applySize(); } };
   }
 }
 
@@ -1322,8 +1519,11 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
       return;
     }
     try {
-      const aqs = new URLSearchParams({ q, page: String(page), type: 'artist' });
-      const ad = await api(`/api/search?${aqs.toString()}`);
+      const artistKey = `search-artist|${JSON.stringify([q, listPageSizePref()])}`;
+      const ad = await loadPagedView(artistKey, page, u => {
+        const aqs = new URLSearchParams({ q, page: String(u), type: 'artist' });
+        return api(`/api/search?${aqs.toString()}`);
+      }, { noSize: true });
       if (mySeq !== viewSeq) return;
       state.maxPage = ad.maxPage || 1;
       if (page > state.maxPage && state.maxPage >= 1) return showSearch(q, state.maxPage, [], '', '', _sfOpts());
@@ -1335,7 +1535,7 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
           <div class="acard-av"><span class="acard-ph">${esc((a.name || '?').slice(0, 1))}</span>${a.avatar ? `<img loading="lazy" src="${esc(imgSrc(a.avatar))}" alt="${esc(a.name)}" onerror="this.style.display='none'" />` : ''}</div>
           <div class="acard-b"><div class="acard-name">${esc(a.name)}</div><div class="acard-cnt">${esc(a.count || '')}</div></div>
         </article>`).join('')}</div>` : `<div class="empty">没有找到作者「${esc(q)}」</div>`}
-        ${pagerHtml({ page, maxPage: state.maxPage }, p => showSearch(q, p, [], '', '', _sfOpts()))}`;
+        ${pagerHtml(ad, p => showSearch(q, p, [], '', '', _sfOpts()), { noSize: true })}`;
       bindSfBar();
       bindPager(p => showSearch(q, p, [], '', '', _sfOpts()));
       view.querySelectorAll('.acard').forEach(el => el.onclick = () => {
@@ -1353,18 +1553,22 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
   }
 
   // ── 搜影片 ──
-  const qs = new URLSearchParams({ q, page: String(page) });
-  tags.forEach(t => qs.append('tags', t));
-  if (state.genre) qs.set('genre', state.genre);
-  if (state.sort) qs.set('sort', state.sort);
-  if (state.date) qs.set('date', state.date);
-  if (state.duration) qs.set('duration', state.duration);
+  const sk = (state.stype || '');
+  const searchKey = `search-video|${JSON.stringify([q, tags, state.genre || '', state.sort || '', state.date || '', state.duration || '', sk, listPageSizePref()])}`;
   try {
-    const d = await api(`/api/search?${qs.toString()}`);
+    const d = await loadPagedView(searchKey, page, u => {
+      const qs = new URLSearchParams({ q, page: String(u) });
+      tags.forEach(t => qs.append('tags', t));
+      if (state.genre) qs.set('genre', state.genre);
+      if (state.sort) qs.set('sort', state.sort);
+      if (state.date) qs.set('date', state.date);
+      if (state.duration) qs.set('duration', state.duration);
+      return api(`/api/search?${qs.toString()}`);
+    });
     if (mySeq !== viewSeq) return;
     state.maxPage = d.maxPage;
     // 站点偶尔给的分页上限比当前页小（末页高亮项是 span），越界时回落到最后一页重查
-    if (page > d.maxPage && d.maxPage >= 1) {
+    if (!listPageSizePref() && page > d.maxPage && d.maxPage >= 1) {
       return showSearch(q, d.maxPage, tagList, state.genre, state.sort, _sfOpts());
     }
     // 后端会把「关键词恰好是站内标签」的搜索自动升级成标签查询，这里跟着切换显示与状态
@@ -1382,7 +1586,7 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
       ${meta.length ? `<div class="sf-meta">${meta.join(' ')}</div>` : ''}
       ${dlAuthorBtn}
       ${gridHtml(d.items)}
-      ${pagerHtml({ page, maxPage: d.maxPage }, p => showSearch(q, p, state.tags, state.genre, state.sort, _sfOpts()))}`;
+      ${pagerHtml(d, p => showSearch(q, p, state.tags, state.genre, state.sort, _sfOpts()))}`;
     bindCards();
     bindPager(p => showSearch(q, p, state.tags, state.genre, state.sort, _sfOpts()));
     bindSfBar();
@@ -1392,7 +1596,7 @@ async function showSearch(q = '', page = 1, tagList = null, genre = null, sort =
       showSearch(keywordHit ? '' : q, 1, keywordHit ? [] : rest, null, null, _sfOpts());
     });
     const dlAuthorAllBtn = document.getElementById('dlAuthorAllBtn');
-    if (dlAuthorAllBtn) dlAuthorAllBtn.onclick = () => downloadAuthorAll(q, state.genre, state.sort, d.items, d.maxPage || 1, dlAuthorAllBtn);
+    if (dlAuthorAllBtn) dlAuthorAllBtn.onclick = () => downloadAuthorAll(q, state.genre, state.sort, d.items, d._origMaxPage || d.maxPage || 1, dlAuthorAllBtn);
   } catch (e) {
     if (mySeq !== viewSeq) return;
     view.innerHTML = sfBarHtml() + `
@@ -1864,7 +2068,9 @@ async function showFavorites(page = 1) {
   const mySeq = viewSeq;
   view.innerHTML = `<h1>我的收藏</h1><div class="loading">读取账号的赞好影片…</div>`;
   let d = null;
-  try { d = await api(`/api/me/likes?page=${page}`); } catch (e) {
+  try {
+    d = await loadPagedView(`me|likes|${listPageSizePref()}`, page, u => api(`/api/me/likes?page=${u}`));
+  } catch (e) {
     if (mySeq !== viewSeq) return;
     view.innerHTML = `<h1>我的收藏</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return;
   }
@@ -1874,9 +2080,11 @@ async function showFavorites(page = 1) {
     document.getElementById('goLogin').onclick = () => showAccount();
     return;
   }
-  view.innerHTML = `<h1>我的收藏 ${localTag()} <small style="font-size:12px;color:var(--muted)">${d.local ? '星标本机' : '赞好的影片'} · 共 ${d.items.length} 条</small></h1>`
-    + fillBarHtml(d.items) + gridHtml(d.items) + pagerHtml(d, p => showFavorites(p));
-  wireFillBar(d.items, () => showFavorites(page));
+  const curPage = d.page || page;
+  const totalN = d._total != null ? d._total : d.items.length;
+  view.innerHTML = `<h1>我的收藏 ${localTag()} <small style="font-size:12px;color:var(--muted)">${d.local ? '星标本机' : '赞好的影片'} · 共 ${totalN} 条</small></h1>`
+    + (d.items.length ? fillBarHtml(d.items) + gridHtml(d.items) + pagerHtml(d, p => showFavorites(p)) : `<div class="empty">这里还没有内容</div>`);
+  wireFillBar(d.items, () => showFavorites(curPage));
   bindCards(); bindPager(p => showFavorites(p));
 }
 
@@ -1885,27 +2093,37 @@ async function showHistory(page = 1) {
   const mySeq = viewSeq;
   view.innerHTML = `<h1>观看历史</h1><div class="loading">读取账号的观看纪录…</div>`;
   let d = null;
-  try { d = await api(`/api/me/histories?page=${page}`); } catch (e) { d = null; }
+  try {
+    d = await loadPagedView(`me|histories|${listPageSizePref()}`, page, u => api(`/api/me/histories?page=${u}`));
+  } catch (e) { d = null; }
   if (mySeq !== viewSeq) return;
   if (d && d.local) {
-    view.innerHTML = `<h1>观看历史 ${localTag()} <small style="font-size:12px;color:var(--muted)">共 ${d.items.length} 条</small></h1>`
+    const curPage = d.page || page;
+    const totalN = d._total != null ? d._total : d.items.length;
+    view.innerHTML = `<h1>观看历史 ${localTag()} <small style="font-size:12px;color:var(--muted)">共 ${totalN} 条</small></h1>`
       + fillBarHtml(d.items)
-      + (d.items.length ? gridHtml(d.items) : `<div class="empty">暂无历史记录</div>`);
-    wireFillBar(d.items, () => showHistory(page));
-    bindCards();
+      + (d.items.length ? gridHtml(d.items) + pagerHtml(d, p => showHistory(p)) : `<div class="empty">暂无历史记录</div>`);
+    wireFillBar(d.items, () => showHistory(curPage));
+    bindCards(); bindPager(p => showHistory(p));
     return;
   }
   if (!d || d.logged_in === false) {
     const hist = await api('/api/history');
     if (mySeq !== viewSeq) return;
+    const lp = localListPage(hist, page);
+    const shown = lp ? lp.items : hist;
+    const pg = lp ? lp : null;
     view.innerHTML = `<h1>观看历史</h1>` +
-      (hist.length ? `<div class="hint" style="margin-bottom:10px">本机记录（未登录账号）</div>`
-        + gridHtml(hist.map(h => ({ code: h.code, title: h.title, cover: '', favorite: false })))
+      (shown.length ? `<div class="hint" style="margin-bottom:10px">本机记录（未登录账号）${lp ? ` · 共 ${lp._total} 条` : ''}</div>`
+        + gridHtml(shown.map(h => ({ code: h.code, title: h.title, cover: '', favorite: false })))
+        + (pg ? pagerHtml(pg, p => showHistory(p)) : '')
         : `<div class="empty">暂无历史记录</div>`);
     bindCards();
+    if (pg) bindPager(p => showHistory(p));
     return;
   }
-  view.innerHTML = `<h1>观看历史 <small style="font-size:12px;color:var(--muted)">观看纪录 · 共 ${d.items.length} 条</small></h1>`
+  const totalN = d._total != null ? d._total : d.items.length;
+  view.innerHTML = `<h1>观看历史 <small style="font-size:12px;color:var(--muted)">观看纪录 · 共 ${totalN} 条</small></h1>`
     + gridHtml(d.items) + pagerHtml(d, p => showHistory(p));
   bindCards(); bindPager(p => showHistory(p));
 }
@@ -1959,11 +2177,19 @@ function subArtistHtml(a, cur) {
 let SUBS_CACHE = null;          // { key, at, d }
 const SUBS_REUSE = 300000;      // 5 分钟内切回来直接用这份，不再发请求
 
+function subsLoadView(page, aid, backendForce, bypassCache) {
+  const n = listPageSizePref();
+  return loadPagedView(`subs|${aid}|${n}`, page, u => api(
+    `/api/subscriptions?page=${u}&artist_id=${encodeURIComponent(aid)}${backendForce && u === 1 ? '&refresh=1' : ''}`
+  ), bypassCache ? { fresh: true } : {});
+}
+
 async function showSubscriptions(page = 1, artistId = '', artists = null, force = false) {
   pushView('subscriptions');
   const mySeq = viewSeq;
   const aid = artistId || '';
-  const cacheKey = `${page}|${aid}`;
+  const prefN = listPageSizePref();
+  const cacheKey = `${page}|${aid}|${prefN}`;
   const stamp = d => (new Date(d.at || 0)).toLocaleTimeString('zh-CN', { hour12: false });
   // 骨架先出来：抬头 + 一行占位卡，点击到第一帧不到 16ms
   view.innerHTML = `<h1>订阅 ${localTag()}</h1><div class="loading" id="subsLoading">读取订阅更新…</div>`;
@@ -1977,14 +2203,15 @@ async function showSubscriptions(page = 1, artistId = '', artists = null, force 
   }
 
   let d = null;
-  try { d = await api(`/api/subscriptions?page=${page}&artist_id=${encodeURIComponent(aid)}${force ? '&refresh=1' : ''}`); }
+  try { d = await subsLoadView(page, aid, force, force); }
   catch (e) {
     if (mySeq !== viewSeq) return;
     view.innerHTML = `<h1>订阅</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return;
   }
   if (mySeq !== viewSeq) return;
-  SUBS_CACHE = { key: cacheKey, at: Date.now(), d };
-  paintSubscriptions(d, page, aid, artists, 0, d.stale ? `缓存 ${Math.round(d.age)} 秒前（正在更新…）` : '');
+  const curPage = d.page || page;
+  SUBS_CACHE = { key: `${curPage}|${aid}|${prefN}`, at: Date.now(), d };
+  paintSubscriptions(d, curPage, aid, artists, 0, d.stale ? `缓存 ${Math.round(d.age)} 秒前（正在更新…）` : '');
 }
 
 // 画订阅页（原来 showSubscriptions 的后半段，搬进来让缓存和网络两条路都能用）
@@ -1999,6 +2226,8 @@ function paintSubscriptions(d, page, aid, artists, ageMs, note) {
     return;
   }
   const list = (artists && artists.length ? artists : (d.artists || []));
+  page = d.page || page;
+  const totalN = d._total != null ? d._total : d.items.length;
   const ageSec = Math.round((ageMs || 0) / 1000);
   const noteTxt = String(note || (ageSec >= 5 ? `缓存 ${ageSec} 秒前` : '') || '').trim();
   const agoTxt = noteTxt
@@ -2013,7 +2242,7 @@ function paintSubscriptions(d, page, aid, artists, ageMs, note) {
     : '';
   const who = aid ? (list.find(a => a.uid === aid)?.name || '该作者') : '';
   const busy = !!d.cached;
-  view.innerHTML = `<h1>订阅 ${localTag()} <small style="font-size:12px;color:var(--muted)">${aid ? esc(who) + ' · ' : ''}共 ${d.items.length} 条</small>`
+  view.innerHTML = `<h1>订阅 ${localTag()} <small style="font-size:12px;color:var(--muted)">${aid ? esc(who) + ' · ' : ''}共 ${totalN} 条</small>`
     + ` <button class="mini subs-refresh" id="subsRefresh" title="真的去站点抓一遍（不读缓存）">🔄 刷新</button>${agoTxt}</h1>`
     + strip
     + (d.items.length
@@ -2036,11 +2265,12 @@ function paintSubscriptions(d, page, aid, artists, ageMs, note) {
     const seq2 = viewSeq;
     setTimeout(() => {
       if (seq2 !== viewSeq) return;
-      api(`/api/subscriptions?page=${page}&artist_id=${encodeURIComponent(aid)}`)
+      subsLoadView(page, aid, false, true)
         .then(n => {
           if (seq2 !== viewSeq || !n || n.cached) return;
-          SUBS_CACHE = { key: `${page}|${aid}`, at: Date.now(), d: n };
-          paintSubscriptions(n, page, aid, list || n.artists, 0, '');
+          const np = n.page || page;
+          SUBS_CACHE = { key: `${np}|${aid}|${listPageSizePref()}`, at: Date.now(), d: n };
+          paintSubscriptions(n, np, aid, list || n.artists, 0, '');
         }).catch(() => {});
     }, 1600);
   }
@@ -2051,7 +2281,9 @@ async function showSaves(page = 1) {
   const mySeq = viewSeq;
   view.innerHTML = `<h1>稍后观看</h1><div class="loading">读取账号的稍后观看…</div>`;
   let d = null;
-  try { d = await api(`/api/me/saves?page=${page}`); } catch (e) {
+  try {
+    d = await loadPagedView(`me|saves|${listPageSizePref()}`, page, u => api(`/api/me/saves?page=${u}`));
+  } catch (e) {
     if (mySeq !== viewSeq) return;
     view.innerHTML = `<h1>稍后观看</h1><div class="empty">读取失败：${esc(e.message)}</div>`; return;
   }
@@ -2061,7 +2293,8 @@ async function showSaves(page = 1) {
     document.getElementById('goLogin').onclick = () => showAccount();
     return;
   }
-  view.innerHTML = `<h1>稍后观看 ${localTag()} <small style="font-size:12px;color:var(--muted)">${d.local ? '本机' : '稍后观看'} · 共 ${d.items.length} 条</small></h1>`
+  const totalN = d._total != null ? d._total : d.items.length;
+  view.innerHTML = `<h1>稍后观看 ${localTag()} <small style="font-size:12px;color:var(--muted)">${d.local ? '本机' : '稍后观看'} · 共 ${totalN} 条</small></h1>`
     + fillBarHtml(d.items)
     + (d.items.length ? gridHtml(d.items) + pagerHtml(d, p => showSaves(p)) : `<div class="empty">稍后观看里还没有片子</div>`);
   bindCards(); bindPager(p => showSaves(p));
@@ -2319,9 +2552,9 @@ async function showPlaylists(page = 1, keepView) {
       ? (tiles ? `<div class="grid">${items.map(playlistCardHtml).join('')}</div>`
         : `<div class="pl-rows pls-rows">${items.map(playlistRowHtml).join('')}</div>`)
       : `<div class="empty">还没有自建清单</div>`)
-    + pagerHtml(d, p => showPlaylists(p));
+    + pagerHtml(d, p => showPlaylists(p), { noSize: true });
   view.querySelectorAll('[data-list]').forEach(card => card.addEventListener('click', () => openPlaylist(card.dataset.list)));
-  bindPager(p => showPlaylists(p));
+  bindPager(p => showPlaylists(p, false));
   // ▦ 方块 / ≡ 列表：只在本地换排法，接口那份结果留在 _plsCache 里
   const shareAll = document.getElementById('plShareAll');
   if (shareAll) shareAll.onclick = () => sharePlaylists([], shareAll);
@@ -3334,6 +3567,8 @@ function goDlForCode(code, title) {
     state.dlAuthor = '';
     state.dlQ = '';
     state.dlFlat = true;             // 摊平：不然这条藏在合集里，跳过去也看不见
+    state.dlMultiOnly = false;
+    state._dlMultiSaved = null;
     try { localStorage.setItem('dlFlat', '1'); } catch (e) {}
     state.dlFocus = String(pick.path || '');
     setTimeout(() => { state.dlFocus = ''; }, 4500);
@@ -3347,7 +3582,12 @@ async function showDownloads(author, scope, keepPage) {
   pushView(sc === 'link' ? 'linkdl' : 'downloads');
   // 从侧栏点「下载」进来（没有指定作者）默认落在「✓ 已完成」那一页：
   // 大多数人点进来是想看已经下好的片子，不是在等进度。
-  if (!keepPage && typeof author !== 'string') state.dlPage = 'done';
+  if (!keepPage && typeof author !== 'string') {
+    state.dlPage = 'done';
+    // v506：从侧栏点「下载」回到普通下载视图，不把上次的「多清晰度」筛选状态带进来
+    state.dlMultiOnly = false;
+    state._dlMultiSaved = null;
+  }
   if (sc !== state.dlScope) {
     try { state.dlFlat = localStorage.getItem(sc === 'link' ? 'dlFlatLink' : 'dlFlat') === '1'; } catch (e) {}
   }
@@ -3367,6 +3607,8 @@ async function showLinkDl() {
   state.dlAuthor = '';
   state.dlQ = '';
   state.dlGenre = '';
+  state.dlMultiOnly = false;
+  state._dlMultiSaved = null;
   // 摊平状态两页各记一份：链接页用 dlFlatLink，下载页仍用 dlFlat
   try { state.dlFlat = localStorage.getItem('dlFlatLink') === '1'; } catch (e) { state.dlFlat = false; }
   await renderDownloads();
@@ -4494,6 +4736,8 @@ async function refreshDlDyn() {
 
 async function showQueue() {
   state.dlPage = 'busy';
+  state.dlMultiOnly = false;
+  state._dlMultiSaved = null;
   showDownloads(undefined, undefined, true);
 }
 
@@ -6360,6 +6604,10 @@ async function renderDownloads(prefetched) {
     ? linkItems.concat(localItems)
     : allItems.filter(x => (x.genre || '').trim() !== '链接下载');
   const scopeTitle = scope === 'link' ? '外部链接下载' : '下载管理';
+  if (scope === 'link' && state.dlMultiOnly) { state.dlMultiOnly = false; state._dlMultiSaved = null; }
+  const multiActive = scope !== 'link' && !!state.dlMultiOnly;
+  const allMultiGroups = scope === 'link' ? [] : buildDlMultiGroups(items);
+  const multiGroups = multiActive ? allMultiGroups : [];
   // 链接页按站点（文件夹）分筛选胶囊，下载页按影片类型分
   const genreOf = scope === 'link'
     ? (x => gFolder(gkey(x)) || '未归类')
@@ -6400,27 +6648,31 @@ async function renderDownloads(prefetched) {
     state.dlFlat = fl;
   }
   // 作者下钻过滤（点方块进入）：只看这一组，抬头带「返回全部」
-  const inAuthor = !state.dlFlat && state.dlAuthor && items.some(x => gkey(x) === state.dlAuthor || (x.subfolder && subKeyOf(x) === state.dlAuthor));
-  if (!inAuthor) state.dlAuthor = '';
+  const inAuthor = !multiActive && !state.dlFlat && state.dlAuthor && items.some(x => gkey(x) === state.dlAuthor || (x.subfolder && subKeyOf(x) === state.dlAuthor));
+  if (!inAuthor && !multiActive) state.dlAuthor = '';
   // 搜索是在「全部下载」里搜 —— 不受当前类型胶囊 / 合集下钻的限制，
   // 不然在「里番」这一格搜 MMD 会得到 0 条，看着像没搜到
   const q = dlQuery();
   // 大合集内部自己的「全部视频」摊开：只摊开当前这个大合集及其子合集，跟顶部外层「全部视频」互不影响
   const collFlat = !!(inAuthor && state.dlCollFlatFor === state.dlAuthor && !q);
-  const flatMode = !!(state.dlFlat || q || collFlat);
-  const baseShown = q ? items
+  const flatMode = !multiActive && !!(state.dlFlat || q || collFlat);
+  const baseShown = multiActive ? multiGroups.reduce((acc, g) => acc.concat(g.items), []) : q ? items
     : inAuthor ? items.filter(x => gkey(x) === state.dlAuthor || (x.subfolder && subKeyOf(x) === state.dlAuthor))
     : (state.dlPage === 'done' ? items.filter(x => x.status === 'done') : items.filter(busyOf))
       .filter(x => state.dlGenre ? genreOf(x) === state.dlGenre : true);
   // 进到某个合集里时，用这个合集自己记的排序档位，不跟全局/别的合集同步
   const sortMode = (inAuthor && state.dlAuthor) ? dlCollSortOf(state.dlAuthor) : dlSortMode();
   // 名称排序按标题排；其余按时间/大小排，合集顺序跟着走（新下载的合集浮到最前）
-  const shown = dlSorted(q ? baseShown.filter(x => dlMatch(x, q)) : baseShown, sortMode);
+  const shown = multiActive ? baseShown : dlSorted(q ? baseShown.filter(x => dlMatch(x, q)) : baseShown, sortMode);
   const hits = shown.length;
   const totalBytes = shown.reduce((s, x) => s + (x.size || 0), 0);
   // 「已完成」跟着当前这一屏走：下钻到某个站点后不能还报全库的完成数
   const done = shown.filter(x => x.status === 'done').length;
-  const head = items.length
+  const multiVersions = multiGroups.reduce((s, g) => s + g.items.length, 0);
+  const multiBytes = multiGroups.reduce((s, g) => s + g.bytes, 0);
+  const head = multiActive
+    ? `🎞 多清晰度 · ${multiGroups.length} 部影片 · ${multiVersions} 个版本 · ${sizeText(multiBytes)}`
+    : items.length
     ? (q ? `🔍 “${state.dlQ.trim()}” · ${scope === 'link' ? '命中' : '全库命中'} ${hits} 个 · ${sizeText(totalBytes)}`
       : scope === 'link' ? `🔗 ${shown.length} 个任务 · ${sizeText(totalBytes)} · ${done} 个已完成`
       : state.dlFlat ? `📄 全部视频 · ${shown.length} 个 · ${sizeText(totalBytes)} · ${new Set(shown.map(gkey)).size} 个合集`
@@ -6439,7 +6691,7 @@ async function renderDownloads(prefetched) {
   }
   // 顶层和合集里的视图各记各的：改了合集里的排法不影响下载页顶层
   // 搜索命中时强制摊平：只画合集方块的话，命中 24 个也只看到 1 个方块，跟「没列出来」一样
-  const showTiles = collFlat ? innerViewOf(state.dlAuthor) === 'tiles'
+  const showTiles = multiActive ? true : collFlat ? innerViewOf(state.dlAuthor) === 'tiles'
     : (state.dlFlat || q) ? state.dlView === 'tiles'
     : (inAuthor ? innerViewOf(state.dlAuthor) === 'tiles' : state.dlView === 'tiles');
   // 标题右边常驻一个「下载中」小胶囊：有任务时红点呼吸，没任务时灰着显示 0
@@ -6504,7 +6756,7 @@ async function renderDownloads(prefetched) {
   const collapseAll = (!inAuthor && !state.dlFlat && !showTiles && groupKeys.length > 1)
     ? `<button class="mini" id="dlCollapseAll" data-shut="${allShut ? 1 : 0}" title="${allShut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头'}">${allShut ? '▸ 列表全部展开' : '▾ 列表全部收起'}</button>`
     : '';
-  const pageBar = !inAuthor && !q
+  const pageBar = !multiActive && !inAuthor && !q
     ? `<div class="dl-pages">
       <button class="dl-page${state.dlPage === 'done' ? ' on' : ''}" data-dlpage="done">✓ 已完成<small>${doneN}</small></button>
       <button class="dl-page${state.dlPage === 'busy' ? ' on' : ''}" data-dlpage="busy">⏬ 下载中<small>${active}</small></button>
@@ -6526,7 +6778,7 @@ async function renderDownloads(prefetched) {
       <button class="mini" id="dlSelResume"${selN ? '' : ' disabled'} title="把勾中暂停 / 失败的接着下">▶ 继续</button>` : ''}
       <button class="mini" id="dlSelExit" title="退出选择模式，勾选一起清掉">✕ 退出选择</button>
     </div>` : '';
-  const typeBar = pageItems.length > 1 && !inAuthor && !q
+  const typeBar = !multiActive && pageItems.length > 1 && !inAuthor && !q
     ? `<div class="dl-types">${chips.map(([v, label, n]) =>
       `<button class="dl-type${state.dlGenre === v ? ' on' : ''}" data-genre="${esc(v)}">${esc(label)}<small>${n}</small></button>`).join('')}</div>`
     : '';
@@ -6603,7 +6855,7 @@ async function renderDownloads(prefetched) {
   // 「合集内视图」平时只是一个按钮，点开才把「全部方块 / 全部列表」露出来
   const vsRows = state.dlGroupViewAll === 'rows';
   const vsOpen = !!state.dlVsOpen;
-  const groupSwitch = !inAuthor && !state.dlFlat && items.length
+  const groupSwitch = !multiActive && !inAuthor && !state.dlFlat && items.length
     ? `<div class="dl-vswbox${vsOpen ? ' open' : ''}" id="dlVsBox">
         <button id="dlVsToggle" class="dl-vs-toggle${vsOpen ? ' open' : ''}" title="点开改「≡ 列表」这一屏里合集展开后的视频排法（不影响上面的列表 / 方块切换）"><span>合集内视图</span><i class="dl-vs-cur">${vsRows ? '≡ 列表' : '▦ 方块'}</i><b class="dl-vs-caret">▾</b></button>
         <div class="dl-vs-pop" id="dlVsPop" role="menu">
@@ -6613,8 +6865,12 @@ async function renderDownloads(prefetched) {
       </div>`
     : '';
   // 「全部视频」：把所有合集打散，一个文件一张卡 / 一行，不再按类型和合集分组
-  const flatBtn = items.length
+  const flatBtn = !multiActive && items.length
     ? `<button class="mini${state.dlFlat ? ' on' : ''}" id="dlFlat" title="${state.dlFlat ? '回到按类型 / 合集归类' : '所有视频摊平，不分类型和合集'}">${state.dlFlat ? '← 按合集分组' : '▤ 全部视频'}</button>`
+    : '';
+  // v506：下载页专属的「多清晰度」按钮，只列同一部影片已下好的不同清晰度版本。
+  const dlMultiBtn = scope !== 'link' && (allMultiGroups.length || multiActive)
+    ? `<button class="mini dl-multi-btn${multiActive ? ' on' : ''}" id="dlMultiBtn" title="${multiActive ? '退出多清晰度视图，回到普通下载列表' : '只列出同一部影片下载了多个清晰度版本的片子'}">🎞 多清晰度${allMultiGroups.length ? `（${allMultiGroups.length} 部）` : ''}</button>`
     : '';
   // 「已完成」页一键连播：外层大合集没摊平时，只连播这个大合集直属的视频，不把子合集塞进队列；
   // 进入子合集 / 点了合集内「全部视频」/ 外层「全部视频」/ 搜索时，才按当前屏的 shown 全连播。
@@ -6622,18 +6878,18 @@ async function renderDownloads(prefetched) {
     && (state.dlAuthor || '').split('|||').length === 2
     && shown.some(x => x.subfolder));
   const playAllQueue = (directOnlyPlayAll ? shown.filter(x => !x.subfolder) : shown).filter(x => x.exists);
-  const playAllDoneBtn = state.dlPage === 'done' && playAllQueue.length
+  const playAllDoneBtn = !multiActive && state.dlPage === 'done' && playAllQueue.length
     ? `<button class="mini dl-playall" id="dlPlayAllDone" title="${directOnlyPlayAll ? '按当前的排序，只把当前这个大合集自己的视频从头连着播（不含子合集）' : '按当前的排序，把这一屏所有下好的片子从头连着播'}">▶ 全部播放（${playAllQueue.length}）</button>`
     : '';
   // 「列表 / 方块」统一放在每行的最右端：顶层在「📂 下载目录」右边、合集抬头在「📂 文件夹」右边
-  const viewSwitch = items.length
+  const viewSwitch = !multiActive && items.length
     ? `<div class="dl-viewsw dl-viewsw-main">
         <button id="dlViewTiles" class="${showTiles ? 'on' : ''}" title="${inAuthor ? '这个合集里的视频一张一张排' : '作者文件夹方块'}">▦ 方块</button>
         <button id="dlViewList" class="${!showTiles ? 'on' : ''}" title="${inAuthor ? '这个合集里的视频一行一个' : '按作者分组列表'}">≡ 列表</button>
       </div>`
     : '';
   // 进合集以后，右上角先给一颗「▶ 播放合集」：不用退回全部也能从头连播
-  const playCollBtn = inAuthor && items.length
+  const playCollBtn = !multiActive && inAuthor && items.length
     ? `<button class="mini dl-playall" id="dlPlayColl" title="按当前的排序，把这个合集从头连着播">▶ 播放合集</button>`
     : '';
   // 「合集内视图」和「方块 / 列表」是一回事（都只改这一屏怎么排），
@@ -6661,7 +6917,23 @@ async function renderDownloads(prefetched) {
     const cards = [...subMap.entries()].map(([k, list]) => tileHtmlOf(k, list)).join('');
     return `<div class="dl-tiles">${direct}${cards}</div>`;
   })();
-  const bodyHtml = !items.length
+  // v506：只列「同一部影片下载了多个清晰度版本」的独立视图；复用普通下载卡片，右键/改名/删除/打开等仍走原逻辑。
+  const multiHtml = multiActive ? (multiGroups.length
+    ? `<div class="dl-multi-list">${multiGroups.map(g => {
+        const qlabels = [...g.qualities].sort((a, b) => _dlQualityRank(b) - _dlQualityRank(a))
+          .map(q => `<span class="dl-mg-q">${esc(_dlQualityLabel(q))}</span>`).join('');
+        return `<section class="dl-mg" data-multi-key="${esc(g.key)}">
+          <div class="dl-mg-head">
+            <div class="dl-mg-title"><span class="dl-mg-name">🎞 ${esc(g.title)}</span><i class="dl-gkind">${esc(g.genre)}</i>${qlabels}</div>
+            <div class="dl-mg-meta"><span>👤 ${esc(g.who)}</span><span>${g.items.length} 个版本 · ${sizeText(g.bytes)}</span>
+              <button class="mini dl-playall" data-play-multi="${esc(g.key)}" title="按清晰度从高到低，连着播这一组里的版本">▶ 播放本组</button></div>
+          </div>
+          <div class="dl-grid dl-multi-grid">${g.items.map(x => dlCardHtml(x)).join('')}</div>
+        </section>`;
+      }).join('')}</div>`
+    : `<div class="empty">还没有同一部影片下载了两个及以上清晰度的版本。<br />这里只统计已经下好、文件还在的「相同作者 + 相同标题」视频。</div>`) : '';
+  const bodyHtml = multiActive ? multiHtml
+    : !items.length
     ? `<div class="empty">${emptyTxt}</div>`
     : (q && !shown.length)
       ? `<div class="empty dl-nores">在全部 ${items.length} 个${scope === 'link' ? '链接任务' : '下载'}里没找到跟 <b>${esc(state.dlQ.trim())}</b> 有关的片子。<br />
@@ -6681,13 +6953,13 @@ async function renderDownloads(prefetched) {
         ? (groups.size ? `<div class="dl-tiles">${tileHtml}</div>` : `<div class="empty">这个类型下还没有下载。</div>`)
         : (groups.size ? groupHtml : `<div class="empty">这个类型下还没有下载。</div>`)));
   const sortOpen = !!state.dlSortOpen;
-  const sortBar = items.length > 1 ? `<div class="dl-vswbox${sortOpen ? ' open' : ''}" id="dlSortBox">
+  const sortBar = !multiActive && items.length > 1 ? `<div class="dl-vswbox${sortOpen ? ' open' : ''}" id="dlSortBox">
       <button id="dlSortToggle" class="dl-vs-toggle${sortOpen ? ' open' : ''}" title="排当前这一页；每个合集各自记自己的排序，不跟别的合集同步"><span>排序</span><i class="dl-vs-cur">${esc(dlSortLabel(sortMode))}</i><b class="dl-vs-caret">▾</b></button>
       <div class="dl-vs-pop" id="dlSortPop" role="menu">
         ${DL_SORTS.map(([v, label]) => `<button data-sort="${v}" class="${sortMode === v ? 'on' : ''}">${esc(label)}</button>`).join('')}
       </div>
     </div>` : '';
-  const searchBar = `<div class="dl-search${q ? ' on' : ''}" id="dlSearchBox">
+  const searchBar = multiActive ? '' : `<div class="dl-search${q ? ' on' : ''}" id="dlSearchBox">
       <i class="dl-search-ico">🔍</i>
       <input id="dlSearchInput" type="search" spellcheck="false" autocomplete="off"
              placeholder="${scope === 'link' ? '搜标题 / 站点 / 文件名…' : '搜标题 / 作者 / 类型 / 文件名…'}" value="${esc(state.dlQ || '')}"
@@ -6737,6 +7009,7 @@ async function renderDownloads(prefetched) {
     ${items.length ? `<button class="mini${dlSelMode ? ' on' : ''}" id="dlSelToggle" title="${dlSelMode ? '退出选择模式' : '打开后每张卡左上角有勾选框，可以一次删掉 / 取消一批'}">☑ 批量选择</button>` : ''}
     ${linkLive ? `<button class="mini on" id="dlGoLink" title="外部链接下载有任务在跑，点一下去那一页看">🔗 外部链接下载 下载中 ${linkLive}</button>` : ''}
     ${flatBtn}
+    ${dlMultiBtn}
     ${playAllDoneBtn}
     ${rightStack}</div></div>`
     + (scope === 'link' ? lkInputBox + lkfBox : '')
@@ -6830,6 +7103,29 @@ async function renderDownloads(prefetched) {
     if (state.dlFlat) state.dlAuthor = '';
     try { localStorage.setItem(scope === 'link' ? 'dlFlatLink' : 'dlFlat', state.dlFlat ? '1' : '0'); } catch (e) {}
     renderDownloads();
+  };
+  // v506：下载页「多清晰度」开关。进入时记住原来在哪个下载页签/类型/合集/搜索词，退出时原样恢复。
+  const multiEl = document.getElementById('dlMultiBtn');
+  if (multiEl) multiEl.onclick = () => {
+    if (multiActive) {
+      const saved = state._dlMultiSaved || { dlPage: 'done', dlGenre: '', dlAuthor: '', dlQ: '' };
+      state.dlMultiOnly = false;
+      state._dlMultiSaved = null;
+      state.dlPage = saved.dlPage || 'done';
+      state.dlGenre = saved.dlGenre || '';
+      state.dlAuthor = saved.dlAuthor || '';
+      state.dlQ = saved.dlQ || '';
+    } else {
+      state._dlMultiSaved = { dlPage: state.dlPage || 'done', dlGenre: state.dlGenre || '', dlAuthor: state.dlAuthor || '', dlQ: state.dlQ || '' };
+      state.dlMultiOnly = true;
+      state.dlPage = 'done';
+      state.dlGenre = '';
+      state.dlAuthor = '';
+      state.dlQ = '';
+      state.dlVsOpen = false;
+      state.dlSortOpen = false;
+    }
+    renderDownloads(_dlApiCache.data || undefined);
   };
   const playColl = document.getElementById('dlPlayColl');
   if (playColl) playColl.onclick = () => playGroup(state.dlAuthor);
@@ -7197,8 +7493,29 @@ async function renderDownloads(prefetched) {
   // 搜索 / 筛选 / 展开全部时才按当前结果走；不能直接拿 scope 里的所有 items，
   // 否则点合集里的一个视频，播放清单会塞进整座下载库。
   // playAllQueue 已按当前排序筛出存在的条目，并对带子合集的外层大合集只取直属视频。
-  const dlPlayQ = playAllQueue.filter(i => !/\.ts$/i.test(i.name || i.path || ''));
-  const playFromList = x => playLocal(x, { queue: dlPlayQ, index: Math.max(0, dlPlayQ.findIndex(i => i.path === x.path)), keepOrder: true });
+  // v506：多清晰度视图里，点某一个版本只把「同一部影片的那几个清晰度版本」放进播放队列，
+  // 不把整个下载库/整个多清晰度页其他影片混进来；普通视图仍按当前这一屏的队列。
+  const playFromList = x => {
+    let src = playAllQueue;
+    if (multiActive) {
+      const g = multiGroups.find(grp => grp.items.some(i => i.path === x.path));
+      src = g ? g.items.filter(i => i.exists) : [x];
+    }
+    const qlist = src.filter(i => !/\.ts$/i.test(i.name || i.path || ''));
+    playLocal(x, { queue: qlist, index: Math.max(0, qlist.findIndex(i => i.path === x.path)), keepOrder: true });
+  };
+  // 多清晰度分组抬头的「▶ 播放本组」：按质量从高到低连播这一部影片的全部版本。
+  view.querySelectorAll('[data-play-multi]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (dlSelMode) return;
+      const g = multiGroups.find(grp => grp.key === b.dataset.playMulti);
+      const glist = g ? g.items.filter(i => i.exists && !/\.ts$/i.test(i.name || i.path || '')) : [];
+      if (!glist.length) { toast('这一组里还没有可以播放的视频'); return; }
+      playLocal(glist[0], { queue: glist, index: 0, autoplay: true });
+    };
+  });
   view.querySelectorAll('.dl-tile[data-file]').forEach(t => {
     t.onclick = ev => {
       if (ev.target.closest('.dl-ren') || ev.target.closest('.dl-pen')) return;
