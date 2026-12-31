@@ -6874,6 +6874,7 @@ async function renderDownloads(prefetched) {
   const allShut = groupKeys.length > 0 && groupKeys.every(k => dlCollapsed.has(k));
   // v514：下载管理页的「列表全部展开/收起」和「全部播放」统一移到右侧控件列，
   // 左侧只保留搜索与功能按钮、页签，不再出现「全部播放」单独占一行或按钮横在右列左边。
+  // v515：按用户要求，右列里「全部播放」在上、「列表全部展开/收起」在下。
   const compactDlTop = scope === 'all';
   const collapseAll = (!inAuthor && !state.dlFlat && !showTiles && groupKeys.length > 1)
     ? `<button class="mini" id="dlCollapseAll" data-shut="${allShut ? 1 : 0}" title="${allShut ? '把所有合集都展开' : '把所有合集都收起来，只看抬头'}">${allShut ? '▸ 列表全部展开' : '▾ 列表全部收起'}</button>`
@@ -7025,7 +7026,7 @@ async function renderDownloads(prefetched) {
   // 「合集内视图」和「方块 / 列表」是一回事（都只改这一屏怎么排），
   // 所以摞成一列贴最右：第一行方块 / 列表，第二行合集内视图，第三行排序，右缘对齐。
   const rightStack = viewSwitch
-    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}${sortBar}${compactDlTop ? (q ? '' : collapseAll) + playAllDoneBtn : ''}</div>`
+    ? `<div class="dl-right"><div class="dl-right-v">${playCollBtn}${viewSwitch}</div>${groupSwitch}${sortBar}${compactDlTop ? playAllDoneBtn + (q ? '' : collapseAll) : ''}</div>`
     : '';
   // 摊平列表：同一个合集的文件挨在一起，但不画抬头、不分类型
   const flatList = flatMode ? dlSorted(shown, sortMode) : [];
