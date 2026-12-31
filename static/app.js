@@ -7826,7 +7826,10 @@ async function renderDownloads(prefetched) {
             <div class="cs-title" title="${esc(it.title || '')}">${esc(it.title || '')}</div>
             <div class="cs-ops"><button class="mini b-play">▶ 播放</button><button class="mini b-dl">📥 下载</button></div>
           </div>`).join('') + '</div>';
-        const gq = document.getElementById('lkGoQueue'); if (gq) gq.onclick = () => navDispatch('download');
+        const gq = document.getElementById('lkGoQueue');
+        // navDispatch 收的是侧栏按钮节点（要读 dataset.nav），这里传字符串会直接报错、点不动；
+        // 用 showQueue 进入「下载管理」的下载中页签，真正落在队列上。
+        if (gq) gq.onclick = () => showQueue();
         lkListBox.querySelectorAll('.cs-tile').forEach(tile => {
           tile.querySelector('.b-play').onclick = () => openCustomVideo({ url: tile.dataset.url, title: tile.dataset.title }, u);
           tile.querySelector('.b-dl').onclick = async () => {
