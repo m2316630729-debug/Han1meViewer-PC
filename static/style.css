@@ -747,14 +747,53 @@ html[data-theme="light"] .dl-search-clear:hover { background:#00000022; color:#0
    所以 .dl-actions 改成顶部对齐 —— 整列比按钮高，居中会把这一行顶到按钮上方去。
    下面两行（合集内视图 / 排序）照旧挂在它下面，右缘对齐。 */
 .dl-top .dl-actions { align-items:flex-start; }
-.dl-top .dl-actions > .dl-right { margin-left:auto; display:flex; flex-direction:column;
+.dl-top .dl-right { margin-left:auto; display:flex; flex-direction:column;
   align-items:flex-end; gap:6px; flex:0 0 auto; }
-.dl-top .dl-actions > .dl-right > .dl-right-v { display:flex; justify-content:flex-end; align-items:center; gap:6px; }
+.dl-top .dl-right > .dl-right-v { display:flex; justify-content:flex-end; align-items:center; gap:6px; }
 .dl-right > .dl-right-v > #dlPlayColl { margin:0; }
-.dl-top .dl-actions > .dl-right > .dl-right-v > .dl-viewsw { margin-left:0; }
-.dl-top .dl-actions > .dl-right > .dl-vswbox { display:inline-flex; }
+.dl-top .dl-right > .dl-right-v > .dl-viewsw { margin-left:0; }
+.dl-top .dl-right > .dl-vswbox { display:inline-flex; }
 /* 左排按钮和右列第一行都按 29px 高对齐，像素级同一条线 */
-.dl-top .dl-actions > .dl-right > .dl-right-v > .dl-viewsw button { height:calc(29px * var(--ui-fs, 1)); padding-top:0; padding-bottom:0; display:inline-flex; align-items:center; }
+.dl-top .dl-right > .dl-right-v > .dl-viewsw button { height:calc(29px * var(--ui-fs, 1)); padding-top:0; padding-bottom:0; display:inline-flex; align-items:center; }
+
+/* v513：下载管理顶栏两列。右列（视图 / 合集内视图 / 排序）只占自己的右侧位置，
+   不再把整条工具栏撑到三行高；左侧按钮下面直接接「已完成 / 下载中」页签。
+   外链页仍有上方两块链接输入区，沿用原来的结构不动。 */
+.dl-top.dl-top-compact { display:grid; grid-template-columns:minmax(0,1fr) auto;
+  align-items:start; column-gap:8px; row-gap:6px; }
+.dl-top-compact > h1 { grid-column:1; grid-row:1; margin-right:0; min-width:0; }
+.dl-top-compact > .dl-actions { grid-column:1; grid-row:2; min-width:0; align-items:flex-start; }
+.dl-top-compact > .dl-right { grid-column:2; grid-row:1 / span 3; margin:0; justify-self:end; min-width:0; }
+.dl-top-compact > .dl-pages { grid-column:1; grid-row:3; margin:0 0 12px; min-width:0; }
+.dl-top-compact > .dl-pages { flex-wrap:wrap; row-gap:6px; }
+.dl-top-compact > .dl-pages > button { flex:0 0 auto; white-space:nowrap; }
+/* 很窄时右列若还占一列，左侧搜索和页签会被挤到溢出；
+   改成单列顺序：标题 → 按钮 → 页签 → 右侧视图/排序（靠右换到下面），页签仍紧贴按钮。 */
+@media (max-width: 680px) {
+  .dl-top.dl-top-compact { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
+  .dl-top-compact > h1 { order:1; flex:0 0 auto; width:100%; }
+  .dl-top-compact > .dl-actions { order:2; flex:0 0 auto; width:100%; }
+  .dl-top-compact > .dl-pages { order:3; flex:0 0 auto; width:100%; margin:0 0 8px; }
+  .dl-top-compact > .dl-right { order:4; flex:0 0 auto; align-self:flex-end; }
+}
+
+/* v513：下载内容本身在窄窗也跟着让位，不把标题和操作按钮挤成竖排单字。
+   分组抬头允许换行；列表行把「参数」和「操作」落到下一行，全部按钮保持整词。 */
+@media (max-width: 680px) {
+  .dl-group .dl-ghead { flex-wrap:wrap; row-gap:6px; }
+  .dl-group .dl-ghead .dl-who { flex:0 1 auto; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+  .dl-group .dl-ghead .dl-who.is-title { max-width:100%; white-space:normal; }
+  .dl-group .dl-ghead small { flex:1 1 100px; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+  .dl-group .dl-ghead .mini,
+  .dl-group .dl-ghead .dl-viewsw,
+  .dl-group .dl-ghead .dl-pen { flex:0 0 auto; white-space:nowrap; }
+  .dl-card.dl-row { flex-wrap:wrap; align-items:flex-start; gap:8px 10px; padding:10px; }
+  .dl-card.dl-row .dl-row-thumb { flex:0 0 88px; width:88px; height:50px; }
+  .dl-card.dl-row .dl-row-main { flex:1 1 calc(100% - 98px); width:auto; min-width:0; }
+  .dl-card.dl-row .dl-row-info { order:3; flex:1 1 100%; min-width:0; }
+  .dl-card.dl-row .dl-row-acts { order:4; flex:1 1 100%; max-width:none; justify-content:flex-start; }
+  .dl-card.dl-row .dl-row-acts .mini { flex:0 0 auto; white-space:nowrap; }
+}
 
 /* 清单（合集）改名：封面上那支 ✎ 平时淡一点，鼠标进卡片才亮起来 */
 .pl-card .thumb { position:relative; }

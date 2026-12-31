@@ -7119,7 +7119,10 @@ async function renderDownloads(prefetched) {
     const on = document.activeElement === el;
     if (el.value) dlKeepInputs[id] = { v: el.value, on, s: el.selectionStart, e: el.selectionEnd };
   });
-  view.innerHTML = `<div class="dl-top"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
+  // v513：下载管理页（非外链页）把右侧视图列与左侧按钮/页签分成两列。
+  // 以前右侧三行撑高了整条工具栏，左边按钮和下方「已完成 / 下载中」之间空出一大块。
+  const compactDlTop = scope === 'all';
+  view.innerHTML = `<div class="dl-top${compactDlTop ? ' dl-top-compact' : ''}"><h1>${scopeTitle} ${head ? `<small style="font-size:12px;color:var(--muted)">${esc(head)}</small>` : ''}</h1>
     <div class="dl-actions">
     ${searchBar}
     <button class="mini" id="dlRoot" title="打开 data\\downloads 总目录">📂 下载目录</button>
@@ -7129,9 +7132,10 @@ async function renderDownloads(prefetched) {
     ${flatBtn}
     ${dlMultiBtn}
     ${playAllDoneBtn}
-    ${rightStack}</div></div>`
-    + (scope === 'link' ? lkInputBox + lkfBox : '')
-    + pageBar
+    ${compactDlTop ? '' : rightStack}</div>
+    ${compactDlTop ? rightStack + pageBar : ''}
+    </div>`
+    + (scope === 'link' ? lkInputBox + lkfBox + pageBar : '')
     + dlqBlock
     + typeBar
     + selBar
