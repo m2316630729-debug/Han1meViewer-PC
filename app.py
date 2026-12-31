@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v503"
+APP_VER = "v504"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -6193,7 +6193,8 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
                 author: str = "", genre: str = "", mode: str = "curl",
                 referer: str = "", force: bool = False,
                              tags: list[str] | None = None, album: str = "",
-                             playlist_id: str = "", playlist_title: str = "") -> tuple[Path, bool]:
+                             playlist_id: str = "", playlist_title: str = "",
+                             resume_path: str = "") -> tuple[Path, bool]:
     """登记一条下载任务并塞进队列。
 
     去重：同一部片（同名文件已存在 / 已在排队或下载中 / 记录里同 code 已有完成文件）
@@ -6235,6 +6236,16 @@ def _dl_enqueue(url: str, title: str, quality: str = "", code: str = "", cover: 
         _gz = max(_pl_kinds, key=_pl_kinds.get)
     _site = "bilibili" if _gz == LINK_GENRE and _is_bili_url(url) else ""
     path = _dl_path(title, quality, as_hls, author, _gz, album, site=_site)
+    # v504：续传时沿用原记录路径。用户可能改过合集/文件夹名（比如「傲娇好色」），
+    # 如果重新按标题算规范路径，会和旧记录变成两条同 code 的任务：旧的停在改名文件夹，
+    # 新的在规范文件夹重下一遍。只要旧路径仍在当前 data\downloads 里就继续用它。
+    if resume_path:
+        try:
+            _rp = Path(resume_path)
+            if _in_current_dl_root(_rp) and _rp.name:
+                path = _rp
+        except OSError:
+            pass
     path.parent.mkdir(parents=True, exist_ok=True)
     prog = _progress.get(str(path))
     # 之前失败留下的占位（几十~几百字节的 m3u8）不算「已下载」，删掉重下
@@ -8041,7 +8052,7 @@ def _dl_resume_one(raw: str) -> bool:
                 str(d.get("quality") or ""), str(d.get("code") or ""),
                 str(d.get("cover") or ""), str(d.get("author") or ""),
                 str(d.get("genre") or ""), mode=str(d.get("mode") or "curl"),
-                 referer=str(d.get("referer") or ""), force=True)
+                 referer=str(d.get("referer") or ""), force=True, resume_path=key)
     return True
 
 
