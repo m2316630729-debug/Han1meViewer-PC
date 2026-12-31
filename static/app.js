@@ -7934,10 +7934,16 @@ async function openVideo(code, opts) {
   const keepFs = stageFsWantedNow();
   stopDlBtnPoll();
   const mySeq = ++viewSeq;   // 换片即换代：让上一部片残留的 ended/onNext 闭包当场失效
+  const pickedCode = String(code || '');   // 用户点的就是这一集；绝不允许渲染成别的集
   view.innerHTML = `<div class="loading">加载视频详情…</div>`;
   try {
     const v = await prefetchVideo(code);
     if (mySeq !== viewSeq) return;
+    if (!v || String(v.code || code) !== pickedCode) {
+      view.innerHTML = `<div class="loading">打开失败：这一部暂时拿不到详情，请点左侧首页重试</div>`;
+      toast('这一部暂时打不开，请稍后重试', 3600);
+      return;
+    }
     state.current = v;
     // 从本机清单点进来的：右栏用清单自己的顺序（站内的 playlist-scroll 是另一套系列）
     if (Array.isArray(opts.queue) && opts.queue.length) v.playlist = opts.queue;
@@ -8801,6 +8807,9 @@ function plVideoKey(v) {
 
 function bindStage(v, opts) {
   opts = opts || {};
+  // v501：只有这一集真正出过画面（playing）之后，它的 ended 才算数。
+  // 换集/移除旧 <video> 时浏览器偶尔会补发假 ended，不能让它自动跳到下一集。
+  let playedOnce = false;
   const stage = document.getElementById('stage');
   // 比例按视频隔离：把这个视频的键写到 stage 上，bindPlGrips 据此取它自己存的比例
   if (stage) stage.dataset.plKey = plVideoKey(v);
@@ -8983,7 +8992,7 @@ function bindStage(v, opts) {
     poster.classList.toggle('dim', live);
     if (live) hint.textContent = '';
   };
-  dv.addEventListener('playing', () => { stage.classList.add('ready', 'loaded'); markPlaying(true); });
+  dv.addEventListener('playing', () => { playedOnce = true; stage.classList.add('ready', 'loaded'); markPlaying(true); });
   dv.addEventListener('loadeddata', () => {
     stage.classList.add('ready', 'loaded');
     syncPoster();
@@ -8998,6 +9007,7 @@ function bindStage(v, opts) {
   dv.addEventListener('pause', () => markPlaying(false));
   dv.addEventListener('ended', () => {
     markPlaying(false);
+    if (!playedOnce) return;
     if (loopMode === 'one') {                      // 只循环这一集：原地重来
       try { dv.currentTime = 0; dv.play().catch(() => {}); } catch (e) {}
       return;

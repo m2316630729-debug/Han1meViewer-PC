@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v500"
+APP_VER = "v501"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -1219,13 +1219,13 @@ def parse_cards(html: str, selector: str, limit: int = 240) -> list[dict[str, An
 CARD_SEL = ("div.horizontal-card, div.video-item-container, div[class*=playlist-hover-wrap], "
             "a[class*=home-rows-videos-div], div[class*=home-rows-videos-div]")
 
-_PL_UP_CACHE: dict[str, tuple[float, dict[str, dict]]] = {}
+_PL_UP_CACHE: dict[str, tuple[float, dict[str, dict], bool]] = {}
 
 
 def _expand_playlist(html: str, playlist: list[dict], base_url: str = "") -> list[dict]:
     """站点播放清单首屏只渲染约 41 条，完整顺序藏在 watch 页 JS 的 allIds 里。
     滚动时靠 /video/load-playlist-chunk 补，那个 AJAX 常被维护页挡住；
-    这里直接读 allIds，缺的卡片从作者上传页（单页就列全）补，再按 allIds 重排。"""
+    这里直接读 allIds，缺的卡片从作者上传页逐页补齐，再按 allIds 重排。"""
     m = re.search(r"let\s+allIds\s*=\s*\[([^\]]*)\]", html or "")
     if not m:
         return playlist
@@ -1240,7 +1240,7 @@ def _expand_playlist(html: str, playlist: list[dict], base_url: str = "") -> lis
     missing_set = set(missing)
     by_code = {str(c.get("code")): c for c in playlist}
 
-    # 作者上传页：单页通常列全该作者所有视频，一次请求补齐缺的那几条
+    # 作者上传页：每页 60 条，老作品在第 2 页及以后；逐页抓到补齐或抓空为止。
     um = re.search(r"/user/(\d+)/uploaded", html or "")
     if um:
         uid = um.group(1)
@@ -1248,16 +1248,31 @@ def _expand_playlist(html: str, playlist: list[dict], base_url: str = "") -> lis
         cached = _PL_UP_CACHE.get(uid)
         if not cached or now - cached[0] > 300:
             up_cards: dict[str, dict] = {}
+            exhausted = False
             try:
-                up_html = _get_text(urljoin(base_url or _state["base"], f"user/{uid}/uploaded"))
-                for c in parse_cards(up_html, CARD_SEL, 500):
-                    up_cards[str(c.get("code"))] = c
+                base = base_url or _state["base"]
+                for page in range(1, 9):
+                    up_url = urljoin(base, f"user/{uid}/uploaded" + (f"?page={page}" if page > 1 else ""))
+                    up_html = _get_text(up_url)
+                    fresh = 0
+                    for c in parse_cards(up_html, CARD_SEL, 500):
+                        code = str(c.get("code"))
+                        if code and code not in up_cards:
+                            up_cards[code] = c
+                            fresh += 1
+                    if fresh == 0 or all(cid in up_cards for cid in missing):
+                        exhausted = fresh == 0
+                        break
             except Exception:
                 pass
-            cached = (now, up_cards)
-            _PL_UP_CACHE[uid] = cached
+            if up_cards:
+                cached = (now, up_cards, exhausted)
+                _PL_UP_CACHE[uid] = cached
+            elif cached:
+                cached = (cached[0], cached[1], cached[2])
+        up_cards = cached[1] if cached else {}
         for cid in missing:
-            c = cached[1].get(cid)
+            c = up_cards.get(cid)
             if c and cid not in by_code:
                 by_code[cid] = c
 
