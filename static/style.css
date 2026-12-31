@@ -1416,6 +1416,10 @@ html[data-theme="light"] .watch-actions > .qdl-group > .qdl-tip { color:#5a5a66;
 
 :is(.watch-actions > button, .watch-actions > .qdl-group > button).on { background:var(--accent); color:#fff; }
 
+/* 储存按钮直接列出这部片已存进哪些清单；名字太长时省略，悬停看完整清单名 */
+.watch-actions > #saveBtn { max-width:min(100%, 380px); min-width:0; overflow:hidden; }
+#saveBtn > .save-label { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
 /* 下载清晰度下拉：跟动作胶囊同一排、同一个高度 */
 
 .watch-actions select.qsel {

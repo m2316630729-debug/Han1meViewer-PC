@@ -8021,7 +8021,7 @@ async function openVideo(code, opts) {
             <span class="vote-split"></span>
             <button class="vote-unlike" id="dislikeBtn" title="不喜欢"><span class="ic">👎</span></button>
           </div>
-          <button id="saveBtn">＋ 储存</button>
+          <button id="saveBtn" title="点开选择要存入的清单"><span class="save-label" id="saveBtnLabel">＋ 储存</span></button>
           <button id="favBtn">${v.favorite ? '★ 已收藏' : '☆ 收藏'}</button>
           <button id="shareBtn">↗ 分享</button>
           <button id="tagSearch">🔍 搜索同名</button>
@@ -8285,17 +8285,30 @@ async function openVideo(code, opts) {
       e.target.textContent = d.favorite ? '★ 已收藏' : '☆ 收藏';
     };
     // 站点侧动作：赞/踩 与 存入清单（走账号 Cookie，不是本机记录）
+    const paintSaveBtn = () => {
+      const save = document.getElementById('saveBtn');
+      if (!save) return;
+      const lbl = save.querySelector('.save-label') || save;
+      const checked = (state.playlists || [])
+        .filter(p => p && p.id && p.checked)
+        .map(p => String(p.title || p.id).trim() || String(p.id));
+      save.classList.toggle('on', checked.length > 0);
+      if (checked.length) {
+        lbl.textContent = `✓ 已存：${checked.join('、')}`;
+        save.title = `已在 ${checked.length} 个清单：${checked.join('、')}（点开可修改）`;
+      } else {
+        lbl.textContent = '＋ 储存';
+        save.title = '点开选择要存入的清单';
+      }
+    };
     const refreshActions = async () => {
       try {
         const a = await api(`/api/actions/${v.code}`);
         if (a.logged_in === false) return;
         document.getElementById('likeBtn').classList.toggle('on', !!a.liked);
         document.getElementById('dislikeBtn').classList.toggle('on', !!a.disliked);
-        const save = document.getElementById('saveBtn');
-        const inSave = (a.playlists || []).some(p => p.id === 'save' && p.checked);
-        save.classList.toggle('on', inSave);
-        save.textContent = inSave ? '✓ 已在稍后观看' : '＋ 储存';
         state.playlists = a.playlists || [];
+        paintSaveBtn();
         // 面板已经开着时要把新状态画出来：以前只在「点开按钮那一刻」画一次，
         // 请求后到的话面板永远停在上一部片的清单上。
         const p = document.getElementById('savePanel');
@@ -8331,6 +8344,7 @@ async function openVideo(code, opts) {
              关掉面板再打开会退回「+ 稍后观看」——明明已经存进去了。 */
           const item = (state.playlists || []).find(p => String(p.id) === String(el.dataset.list));
           if (item) item.checked = on;
+          paintSaveBtn();
         };
         paint(willCheck);
         el.dataset.busy = '1';
@@ -8344,14 +8358,7 @@ async function openVideo(code, opts) {
         } finally {
           el.dataset.busy = '';
         }
-        /* 只重画「已在稍后观看」那颗按钮，不再为一次点击重抓整张详情页 */
-        const save = document.getElementById('saveBtn');
-        if (save) {
-          const inSave = [...panel.querySelectorAll('[data-list]')]
-            .some(t => t.dataset.list === 'save' && t.dataset.checked === '1');
-          save.classList.toggle('on', inSave);
-          save.textContent = inSave ? '✓ 已在稍后观看' : '＋ 储存';
-        }
+        /* paint() 已顺带刷新储存按钮，不再为一次点击重抓整张详情页 */
       });
       const input = panel.querySelector('#newPlName');
       const btn = panel.querySelector('#newPlBtn');
