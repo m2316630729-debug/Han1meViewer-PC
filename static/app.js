@@ -6552,6 +6552,17 @@ function _webCovQuery(x) {
   s = s.replace(/[_\s]*(2160p|1080p|720p|480p|360p|4k)$/i, '').trim();
   return s;
 }
+// v512：只有「目录扫描进来的老文件」（没有真实下载记录）才允许拿抽帧去原站找封面。
+// B站等外链下载、真实站点下载都有自己的原始封面，绝不能按标题去换别的片的图；
+// 同名视频很多，哪怕抽帧不好看，也比张冠李戴强。
+function _webCovEligible(x) {
+  if (!x || !x.path) return false;
+  if (!String(x.cover || '').startsWith('/api/local-thumb')) return false;
+  if (String(x.genre || '').trim() === '链接下载') return false;
+  if (String(x.code || '').trim() || String(x.mode || '').trim()
+      || String(x.src || '').trim() || String(x.referer || '').trim()) return false;
+  return true;
+}
 const _webCovJobs = [];
 let _webCovActive = 0;
 const _WEBCOV_MAX = 2;
@@ -6646,8 +6657,7 @@ function applyWebCovers(items) {
   }
   const byThumb = new Map();
   (items || []).forEach(x => {
-    const c = String(x.cover || '');
-    if (c.startsWith('/api/local-thumb') && x.path) byThumb.set(c, x);
+    if (_webCovEligible(x)) byThumb.set(String(x.cover || ''), x);
   });
   if (!byThumb.size) return;
   const imgs = Array.from(view.querySelectorAll('img')).filter(im => byThumb.has(im.getAttribute('src') || ''));
@@ -7816,7 +7826,7 @@ async function renderDownloads(prefetched) {
         const list = await api('/api/site-list?url=' + encodeURIComponent(u));
         if (!list.length) { lkListBox.innerHTML = '<p class="cs-empty">这个地址没有列出分集，换个合集页地址试试。</p>'; return; }
         const dlOne = it => api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: u,
+          body:JSON.stringify({ url: it.url, title: it.title, cover: it.thumbnail || it.cover || '', mode: 'ytdlp', referer: u,
                                 author: it.album || it.uploader || '', album: it.album || '',
                                 playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
         lkListBox.innerHTML = `<div class="cs-bulk"><button class="btn" id="lkDlAll">📥 全部下载（${list.length} 集）</button><button class="mini" id="lkGoQueue">📋 去下载页看队列</button><span class="hint" id="lkBulkTip"></span></div><div class="cs-grid">` + list.map(it => `
@@ -10190,7 +10200,7 @@ async function showCustomSite(url) {
         tile.querySelector('.b-dl').onclick = async () => {
           try {
             const it = list.find(x => (x.url || '') === tile.dataset.url) || {};
-            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, mode: 'ytdlp', referer: url, author: it.album || it.uploader || '', album: it.album || '', playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
+            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, cover: it.thumbnail || it.cover || '', mode: 'ytdlp', referer: url, author: it.album || it.uploader || '', album: it.album || '', playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
             toast('已排进队列');
           } catch (e) { toast('下载失败：' + e.message); }
         };
@@ -10204,7 +10214,7 @@ async function showCustomSite(url) {
             const it = list[idx++];
             try {
               await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: url,
+        body:JSON.stringify({ url: it.url, title: it.title, cover: it.thumbnail || it.cover || '', mode: 'ytdlp', referer: url,
                                       author: it.album || it.uploader || '', album: it.album || '',
                                       playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
               ok++;

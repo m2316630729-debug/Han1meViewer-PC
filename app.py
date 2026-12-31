@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v511"
+APP_VER = "v512"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -1095,7 +1095,8 @@ def _curl_image(url: str, path: Path) -> None:
     host = _host(url)
     route = _route.get(host)
     order = [False, True] if route is None else [route, not route]
-    refs = ([], ["-H", "Referer: https://hanime1.me/"], ["-H", f"Referer: {_state['base']}"])
+    refs = ([], ["-H", "Referer: https://www.bilibili.com/"],
+            ["-H", "Referer: https://hanime1.me/"], ["-H", f"Referer: {_state['base']}"])
     for np in order:
         base = ["-skL", "--compressed", "--max-time", "60", "-A", UA]
         if _state["proxy"] and not np:
@@ -7330,8 +7331,15 @@ async def download(body: dict[str, Any]):
     url = body.get("url", "")
     if not url.startswith("http"):
         raise HTTPException(400, "无效地址")
+    cover = str(body.get("cover") or "").strip()
+    if not cover and _is_bili_url(url):
+        # 列表里的原始封面优先由前端直接带回；没带时从原视频页补，绝不拿本地帧去搜同名片。
+        try:
+            cover = await _page_image(url) or ""
+        except Exception:
+            cover = ""
     path, enqueued = _dl_enqueue(url, body.get("title", "video"), body.get("quality", ""),
-                                 str(body.get("code") or ""), str(body.get("cover") or ""),
+                                 str(body.get("code") or ""), cover,
                                  str(body.get("author") or ""), str(body.get("genre") or ""),
                                  mode=str(body.get("mode") or "curl"),
                                  referer=str(body.get("referer") or ""),
@@ -7672,8 +7680,18 @@ async def download_link(body: dict[str, Any]):
                                         + "；包里也没有 yt-dlp.exe（tools\\yt-dlp.exe）")
     if not srcs and not scraped and not _is_direct_media(raw) and not _ytdlp():
         raise HTTPException(500, "包里没有 yt-dlp.exe，先把它放进 tools\\")
-    if (not srcs and not scraped and not _is_direct_media(raw) and not skip_meta
-            and not title and _is_bili_url(target)):
+    bili_meta_target = (not srcs and not scraped and not _is_direct_media(raw)
+                        and not skip_meta and _is_bili_url(target))
+    if bili_meta_target and (not title or not cover):
+        # B 站 view API 偶尔风控，原视频页的 og:image / og:title 仍可直接拿到；
+        # 图片对应这个 BV 本身，不使用任何同名搜索。
+        try:
+            pg_img, pg_title = await asyncio.to_thread(_page_meta_sync, target)
+            title = title or pg_title
+            cover = cover or pg_img
+        except Exception as exc:
+            _say(f"B站原页封面获取失败 {raw[:70]}：{exc}")
+    if bili_meta_target and not title:
         try:
             title = await asyncio.to_thread(_bili_video_title, target)
         except Exception as exc:
@@ -8551,7 +8569,7 @@ _AUTO_TITLE_RE = re.compile(
     r"^[A-Za-z0-9._\-]+\.(?:com|net|org|cn|cc|tv|cfd|io|me|xyz|top|site|vip)-\d{8}-\d{6}$")
 
 
-def _page_meta_sync(url: str) -> tuple[str, str]:
+def _page_meta_sync(url: str, timeout: int = 25, independent: bool = False) -> tuple[str, str]:
     """抓一次页面，捞封面图和标题。返回 (封面, 标题)，取不到的填空串。
 
     yt-dlp 对 B 站这类页面经常取不到（要登录、要 referer、改版），但页面本身
@@ -8560,9 +8578,14 @@ def _page_meta_sync(url: str) -> tuple[str, str]:
     if not url or not url.startswith("http"):
         return "", ""
     try:
-        # _get_text 走 curl 子进程，是阻塞的；同一时刻只放一个进去，别把线路打满
-        with _page_lock:
-            html = _get_text(url, timeout=25)
+        # _get_text 走 curl 子进程，是阻塞的；同一时刻只放一个进去，别把线路打满。
+        # v512 批量恢复旧 B 站封面时由独立小并发池调用，每个 curl 互不等待；
+        # 不开这个参数时保持原来的全局限流，不影响详情页和下载等日常抓取。
+        if independent:
+            html = _get_text(url, timeout=timeout)
+        else:
+            with _page_lock:
+                html = _get_text(url, timeout=timeout)
     except Exception:
         return "", ""
     img = ""
@@ -9235,6 +9258,155 @@ async def _startup_sync_playlist_meta():
             await _sync_download_playlists()
         except Exception as exc:
             _say(f"清单归属补齐失败：{exc}")
+
+    asyncio.create_task(_run())
+
+
+# v512：旧版把 B 站外链下载的原始封面丢了，只留下视频抽帧，前端又按标题去搜图，
+# 结果被换成同名别的视频。这里按记录里保存的 BV 回原视频页取 og:image，逐条恢复真实封面。
+# 同一 BV 的多 P 共用一张，失败的下次启动再试，不拿别的视频的图凑数。
+BILI_COVER_FLAG = DATA_DIR / "bili_source_covers_v512.flag"
+_BILI_COVER_LOCK = asyncio.Lock()
+
+
+def _bili_bv_of(url: str) -> str:
+    m = re.search(r"BV[0-9A-Za-z]{10}", str(url or ""))
+    return m.group(0) if m else ""
+
+
+def _bili_cover_needs_repair(rec: dict[str, Any]) -> bool:
+    cover = str(rec.get("cover") or "").strip()
+    if not cover or cover.startswith("/api/local-thumb"):
+        return True
+    try:
+        return (urlparse(cover).hostname or "").lower() in _BAD_COVER_HOSTS
+    except Exception:
+        return False
+
+
+def _bili_cover_ok(img: str) -> bool:
+    """只认 B 站图床的 HTTPS 原图，避免把错误页或别的站点图片写回下载库。"""
+    try:
+        host = (urlparse(img).hostname or "").lower()
+        return img.startswith("https://") and (host == "hdslb.com" or host.endswith(".hdslb.com"))
+    except Exception:
+        return False
+
+
+def _bili_api_cover_sync(bv: str, timeout: int = 12) -> str:
+    """B 站页面偶尔返回风控/失效页，改问公开视频信息接口取该 BV 自己的 pic。
+
+    这里同样只用 bvid 精确查询，不按标题搜索；接口给的是 http 时只升级协议，
+    不更换图片地址。任何失败、非 0 返回码、非 B 站图床都返回空串。
+    """
+    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bv or ""):
+        return ""
+    try:
+        raw = _get_text(
+            f"https://api.bilibili.com/x/web-interface/view?bvid={bv}", timeout=timeout)
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return ""
+        img = str((data.get("data") or {}).get("pic") or "").strip()
+        if img.startswith("//"):
+            img = "https:" + img
+        elif img.startswith("http://"):
+            img = "https://" + img[len("http://"):]
+        return img if _bili_cover_ok(img) else ""
+    except Exception:
+        return ""
+
+
+async def _repair_bili_source_covers() -> dict[str, Any]:
+    async with _BILI_COVER_LOCK:
+        targets: list[tuple[dict[str, Any], str]] = []
+        for rec in list(_state.get("downloads") or []):
+            src = str(rec.get("src") or "")
+            if not _is_bili_url(src) or not _bili_cover_needs_repair(rec):
+                continue
+            bv = _bili_bv_of(src)
+            if bv:
+                targets.append((rec, bv))
+        bvs = list(dict.fromkeys(bv for _rec, bv in targets))
+        found: dict[str, str] = {}
+        missing = 0
+        changed = 0
+        dirty = False
+        checked = 0
+        sem = asyncio.Semaphore(4)
+
+        async def _probe(_bv: str) -> tuple[str, str]:
+            async with sem:
+                try:
+                    img, title = await asyncio.to_thread(
+                        _page_meta_sync, f"https://www.bilibili.com/video/{_bv}/",
+                        timeout=12, independent=True)
+                    if not _bili_cover_ok(img):
+                        # v512：部分正常 BV 的网页在无 Cookie 时返回「视频去哪了呢？」错误页；
+                        # 页面没有 og:image 时按同一个 BV 再查一次公开视频信息接口。
+                        img = await asyncio.to_thread(_bili_api_cover_sync, _bv, 12)
+                    return _bv, (img, title)
+                except Exception:
+                    return _bv, ""
+
+        # 这里每个请求都是独立 curl 子进程；4 路并发避免把大下载库拖成好几分钟。
+        # 每验完一批就把拿到的原封面写回磁盘，中途关闭/限流也不丢已成功的结果。
+        pending = [asyncio.create_task(_probe(bv)) for bv in bvs]
+        for task in asyncio.as_completed(pending):
+            try:
+                bv, (img, _title) = await task
+            except Exception:
+                missing += 1
+                checked += 1
+                continue
+            checked += 1
+            if _bili_cover_ok(img):
+                found[bv] = img
+                for rec, rb in targets:
+                    if rb == bv and rec.get("cover") != img:
+                        rec["cover"] = img
+                        changed += 1
+                        dirty = True
+            else:
+                missing += 1
+            if dirty and (checked % 12 == 0 or checked == len(bvs)):
+                save_state()
+                _DL_API_CACHE["data"] = None
+                dirty = False
+        if dirty:
+            save_state()
+            _DL_API_CACHE["data"] = None
+        return {"ok": True, "changed": changed, "records": len(targets),
+                "checked": len(bvs), "missing": missing}
+
+
+def _bili_cover_flag_write(out: dict[str, Any]) -> None:
+    try:
+        BILI_COVER_FLAG.write_text(json.dumps({"at": time.time(), **out}, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+
+
+@app.post("/api/downloads/repair-bili-covers")
+async def downloads_repair_bili_covers():
+    out = await _repair_bili_source_covers()
+    if not out.get("missing"):
+        _bili_cover_flag_write(out)
+    return out
+
+
+@app.on_event("startup")
+async def _startup_repair_bili_covers():
+    if BILI_COVER_FLAG.exists():
+        return
+
+    async def _run():
+        try:
+            out = await _repair_bili_source_covers()
+            if not out.get("missing"):
+                _bili_cover_flag_write(out)
+        except Exception as exc:
+            _say(f"B站原封面补齐失败：{exc}")
 
     asyncio.create_task(_run())
 
