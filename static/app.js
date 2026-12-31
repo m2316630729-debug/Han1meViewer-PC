@@ -6489,6 +6489,15 @@ async function renderDownloads(prefetched) {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(x);
   });
+  // v503：合集方块的「N 个」要算这个合集里的全部视频，不能只算当前页筛选出来的。
+  // 以前在「已完成」页只统计 status=done 的，合集里 5 个下好 + 1 个还在下，外面就显示「5 个」，
+  // 点进去却看到 6 个。这里同一份 items 按 gkey 再归一次，给标题计数/大小/下载中标记用。
+  const totalGroups = new Map();
+  items.forEach(x => {
+    const k = gkey(x);
+    if (!totalGroups.has(k)) totalGroups.set(k, []);
+    totalGroups.get(k).push(x);
+  });
   // 一键收起 / 展开：列表视图下所有合集的展开状态。全收着就显示「列表全部展开」，否则显示「列表全部收起」
   const groupKeys = [...groups.keys()];
   const allShut = groupKeys.length > 0 && groupKeys.every(k => dlCollapsed.has(k));
@@ -6522,10 +6531,11 @@ async function renderDownloads(prefetched) {
       `<button class="dl-type${state.dlGenre === v ? ' on' : ''}" data-genre="${esc(v)}">${esc(label)}<small>${n}</small></button>`).join('')}</div>`
     : '';
   const groupHtml = [...groups.entries()].map(([key, list]) => {
+    const totalList = totalGroups.get(key) || list;
     const folder = gFolder(key);
     const kind = gGenre(key);
-    const bytes = list.reduce((s, x) => s + (x.size || 0), 0);
-    const busy = list.some(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused'));
+    const bytes = totalList.reduce((s, x) => s + (x.size || 0), 0);
+    const busy = totalList.some(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused'));
     const shut = dlCollapsed.has(key);
     // 抬头就是文件夹名（= 视频名，序号已在后端去掉），作者只当小字标签
     const who = (list.find(x => x.author && x.author !== '未归类') || {}).author || '';
@@ -6539,7 +6549,7 @@ async function renderDownloads(prefetched) {
         ${state.dlGenre ? '' : `<i class="dl-gkind">${esc(kind)}</i>`}
         <button class="dl-pen" data-ren-group="${esc(folder)}" data-ren-genre="${esc(kind)}" data-ren-key="${esc(key)}" title="${list.length === 1 ? '给这个视频改名（磁盘文件一起改）' : '给这个合集改名（文件夹一起改）'}">✎</button>
         ${(state.covers || {})[key] ? `<button class="dl-pen" data-cover-reset="${esc(key)}" title="恢复自动封面（用组里第一个有封面的）">↺</button>` : ''}
-        <small>${list.length} 个 · ${sizeText(bytes)}${whoTag}${busy ? ' · 下载中' : ''}</small>
+        <small>${totalList.length} 个 · ${sizeText(bytes)}${whoTag}${busy ? ' · 下载中' : ''}</small>
         ${groupselBox(key, list)}
         <button class="mini dl-playall" data-play-group="${esc(key)}" title="按当前的排序，从这个合集的第一条开始连着播">▶ 播放全部</button>
         <button class="mini" data-folder-of="${esc(key)}" title="打开这个合集的文件夹">📂 文件夹</button>
@@ -6556,13 +6566,14 @@ async function renderDownloads(prefetched) {
   // 文件夹方块视图：每个「类型/作者」一个方块，封面取这一组最新的文件，点进去过滤到这一组
   const tileHtmlOf = (key, list) => {
 
+    const totalList = totalGroups.get(key) || list;
     const folder = gFolder(key);
     const who = (list.find(x => x.author && x.author !== '未归类') || {}).author || '';
     const kind = gGenre(key);
-    const bytes = list.reduce((s, x) => s + (x.size || 0), 0);
-    const covs = pickCovers(key, list);
+    const bytes = totalList.reduce((s, x) => s + (x.size || 0), 0);
+    const covs = pickCovers(key, totalList);
     const latest = covs[0];
-    const busy = list.some(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused'));
+    const busy = totalList.some(x => typeof x.status === 'string' && (x.status.startsWith('downloading') || x.status === 'queued' || x.status === 'paused'));
     // 子合集是三段 key「类型|||外层文件夹|||子合集名」，方块标题必须取最后一段，
     // 不然外层文件夹一改名，里面每个子合集的标题也跟着变成外层的名字
     const label = gFolderShort(key) || folder || who || '未归类';
@@ -6575,7 +6586,7 @@ async function renderDownloads(prefetched) {
         ${(state.covers || {})[key] ? `<button class="dl-coverbtn on" data-cover-reset="${esc(key)}" title="恢复自动封面（用组里第一个有封面的）">↺</button>` : ''}
       </div>
       <div class="dl-tile-name">${esc(label)}</div>
-      <div class="dl-tile-sub">${list.length} 个 · ${sizeText(bytes)}</div>
+      <div class="dl-tile-sub">${totalList.length} 个 · ${sizeText(bytes)}${busy ? ' · 下载中' : ''}</div>
       <div class="dl-tile-vsw" title="点进这个合集以后，里面的视频怎么显示（不改别的合集）">
         <button class="dl-tile-folder" data-play-tile="${esc(key)}" title="按当前的排序，从这个合集的第一条开始连着播">▶ 播放</button>
         <button data-tile-view="tiles" data-tkey="${esc(key)}" class="${innerViewOf(key) === 'tiles' ? 'on' : ''}" title="点进去一张小方块一个">▦ 方块</button>

@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v502"
+APP_VER = "v503"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -8558,6 +8558,18 @@ def _name_key(name: str) -> str:
     return re.sub(r"\s+", " ", stem).strip().lower()
 
 
+def _in_current_dl_root(p: Path) -> bool:
+    """文件必须位于当前 DATA_DIR 的 downloads 根目录内。
+
+    隔离测试会用 HAN1ME_PC_DATA 指向临时数据目录；如果里面残留或复制了指向真实
+    下载目录的记录，整理/去重绝不能去动当前下载根目录之外的文件（v503 事故教训）。
+    """
+    try:
+        return p.resolve().is_relative_to((DATA_DIR / "downloads").resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _dedupe_downloads(verbose: bool = False) -> int:
     """同 code、同字节数的记录是同一部片子的两份拷贝，只留一份。
 
@@ -8590,6 +8602,8 @@ def _dedupe_downloads(verbose: bool = False) -> int:
                                               0 if x.get("quality") else 1,
                                               float(x.get("at") or 0))):
             p = Path(str(d.get("path") or ""))
+            if not _in_current_dl_root(p):
+                continue
             try:
                 if not p.is_file():
                     continue
@@ -8617,6 +8631,8 @@ def _dedupe_downloads(verbose: bool = False) -> int:
         if key in ("", "t:"):
             continue
         fp = Path(str(d.get("path") or ""))
+        if not _in_current_dl_root(fp):
+            continue
         size = fp.stat().st_size if fp.is_file() else 0
         if not size:
             continue
@@ -8636,6 +8652,8 @@ def _dedupe_downloads(verbose: bool = False) -> int:
     gone = {str(d.get("path")) for d in drop}
     for d in drop:
         p = Path(str(d.get("path") or ""))
+        if not _in_current_dl_root(p):
+            continue
         # 还有别的记录指着同一个文件就别删文件，只清这条重复记录
         keep_file = any(str(x.get("path")) == str(p) for x in _state["downloads"] if x not in drop)
         if not keep_file:
@@ -8670,6 +8688,10 @@ def _reorganize_downloads() -> dict:
     _pl_kinds = {gk: max(vv, key=vv.get) for gk, vv in _pl_kind_votes.items()}
     for rec in list(_state["downloads"]):
         p = Path(str(rec.get("path") or ""))
+        if not _in_current_dl_root(p):
+            # 不在当前数据目录的下载根目录内：跳过，不挪也不删
+            skipped += 1
+            continue
         prog = _progress.get(str(p)) or {}
         if prog.get("status") in ("queued", "downloading", "paused") or not p.is_file():
             skipped += 1
