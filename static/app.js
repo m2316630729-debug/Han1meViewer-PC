@@ -534,21 +534,27 @@ function gridHtml(items, extra) {
 
 // v506：自定义每页显示多少条。0 / 未设置 = 沿用站点原来的每页条数。
 const LIST_PAGE_SIZE_KEY = 'listPageSize_v1';
-const LIST_PAGE_MAX = 200;
 const LIST_PAGE_CACHE = new Map();
 const LIST_PAGE_TTL = 60000;
+function normListPageSize(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return 0;
+  const n = Number(s);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) return 0;
+  // 不设业务上限：任意正整数都接受；仅把超出 JS 安全整数范围的超大值当作「全部显示」。
+  return Math.min(n, Number.MAX_SAFE_INTEGER);
+}
 function listPageSizePref() {
   try {
     const raw = String(localStorage.getItem(LIST_PAGE_SIZE_KEY) || '').trim();
-    if (!raw) return 0;
-    const n = Number(raw);
-    return Number.isInteger(n) && n >= 1 && n <= LIST_PAGE_MAX ? n : 0;
+    return normListPageSize(raw);
   } catch (e) { return 0; }
 }
 function setListPageSizePref(n) {
   try {
-    if (!n) { localStorage.removeItem(LIST_PAGE_SIZE_KEY); return; }
-    localStorage.setItem(LIST_PAGE_SIZE_KEY, String(n));
+    const v = normListPageSize(n);
+    if (!v) { localStorage.removeItem(LIST_PAGE_SIZE_KEY); return; }
+    localStorage.setItem(LIST_PAGE_SIZE_KEY, String(v));
   } catch (e) {}
 }
 // 本机数组（例如未登录的观看历史）也按同一份每页条数切片；没设置时返回 null 沿用旧样。
@@ -639,7 +645,7 @@ function pagerHtml(d, go, opts = {}) {
     ? `第 ${cur} / ${max} 页 · 本页 ${shownCount} 条 · 共 ${total} 条`
     : (max > 1 ? `第 ${cur} / ${max} 页` : `共 ${total} 条`);
   const sizeCtl = showSize
-    ? `<span class="pg-jump pg-size" title="设置列表每页显示多少条（1～200），留空或填 0 恢复默认；只影响显示，不会多下载或改动数据"><span>每页</span><input type="number" class="pg-size-num" min="1" max="${LIST_PAGE_MAX}" step="1" inputmode="numeric" placeholder="默认" value="${pref || ''}" aria-label="每页显示条数" /><span>条</span><button type="button" class="pg-size-go">应用</button></span>`
+    ? `<span class="pg-jump pg-size" title="设置列表每页显示多少条（填任意正整数，不设上限），留空或填 0 恢复默认；数字越大一页显示越多，可以一直往下滚；只影响显示，不会多下载或改动数据"><span>每页</span><input type="number" class="pg-size-num" min="1" step="1" inputmode="numeric" placeholder="默认" value="${pref || ''}" aria-label="每页显示条数（不设上限）" /><span>条</span><button type="button" class="pg-size-go">应用</button></span>`
     : '';
   if (max <= 1) {
     // 只有一页时不必摆一排不能用的翻页按钮，只留总数和每页条数设置。
@@ -688,13 +694,14 @@ function bindPager(go) {
         return;
       }
       const n = Number(raw);
-      if (!Number.isInteger(n) || n < 1 || n > LIST_PAGE_MAX) {
-        toast(`每页条数请填 1～${LIST_PAGE_MAX} 的整数（留空恢复默认）`);
+      if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+        toast('每页条数请填大于等于 1 的整数（留空或填 0 恢复默认）');
         try { sizeNum.focus(); sizeNum.select(); } catch (e) {}
         return;
       }
-      setListPageSizePref(n);
-      toast(`已设为每页显示 ${n} 条`);
+      const prefN = normListPageSize(n);
+      setListPageSizePref(prefN);
+      toast(prefN < n ? '已设为显示全部（每页不限）' : `已设为每页显示 ${prefN} 条`);
       go(1);
     };
     sizeGo.onclick = applySize;

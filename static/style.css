@@ -1091,7 +1091,7 @@ html[data-theme="light"] .dl-mg-q { background:#ffe8ed; color:#b01225; }
 
 .pagination .pg-size { gap:5px; padding:0 4px; white-space:nowrap; }
 
-.pagination .pg-size-num { width:64px; background:#242424; color:var(--text); border:0; border-radius:4px; padding:8px 8px; font-size:calc(13px * var(--ui-fs, 1)); outline:none; text-align:center; }
+.pagination .pg-size-num { width:88px; background:#242424; color:var(--text); border:0; border-radius:4px; padding:8px 8px; font-size:calc(13px * var(--ui-fs, 1)); outline:none; text-align:center; }
 
 .pagination .pg-size-num::-webkit-outer-spin-button, .pagination .pg-size-num::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
 
