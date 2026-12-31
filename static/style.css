@@ -4389,6 +4389,19 @@ html[data-theme="light"] .pl-acts .mini.pl-local.on:hover { background:#e6f5f1; 
   max-width: min(52%, 720px); }
 .tc-detail .tc-bind { margin: 0 0 12px; }
 .tc-detail .tc-detail-types { margin: 0 0 12px; }
+/* v508：标签合集详情类型行右侧的合集内排序，与播放清单内页共用一套下拉 */
+.tc-detail-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.tc-detail-tools .tc-detail-types { margin: 0; flex: 1 1 auto; min-width: 0; }
+.tc-detail-tools .tc-sp { flex: 1 1 auto; }
+.coll-inner-sortbox { flex: 0 0 auto; margin-left: auto; align-self: center; }
+.coll-inner-sortbox .dl-vs-toggle { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+.coll-inner-sortbox .dl-vs-toggle .dl-vs-cur { max-width: 132px; }
+.coll-inner-sortbox .dl-vs-pop { position: fixed; z-index: 90; }
+@media (max-width: 760px) {
+  .tc-detail-tools .tc-detail-types { flex: 1 1 100%; }
+  .tc-detail-tools .tc-sp { display: none; }
+  .coll-inner-sortbox { margin-left: auto; }
+}
 .tc-colledit:empty { display: none; }
 .tc-colledit { margin: 0 0 14px; }
 .tc-colledit .tc-pick { max-height: 190px; }

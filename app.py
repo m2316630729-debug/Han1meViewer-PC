@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v507"
+APP_VER = "v508"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -3668,11 +3668,28 @@ def _csrf(html: str) -> str:
     return m.group(1) if m else ""
 
 
+def _local_playlist_cards(only_synced: bool = False) -> list[dict[str, Any]]:
+    out = []
+    for p in _loc().get("playlists") or []:
+        if only_synced and not str(p.get("tag_coll_id") or ""):
+            continue
+        codes = p.get("items") or []
+        out.append({"id": str(p.get("id")), "title": p.get("title") or "清单",
+                    "cover": (_card_for(codes[0] if codes else "").get("cover") or ""),
+                    "count": len(codes), "stat": f"{len(codes)} 部影片"})
+    return out
+
+
 @app.get("/api/me/{kind}")
 async def me_list(kind: str, page: int = 1, sort: str = ""):
     """账号在站点的数据：likes / saves / histories / playlists（需要登录 Cookie）。"""
     if kind not in MY_KINDS:
         raise HTTPException(404, f"未知类型：{kind}")
+    if kind == "playlists":
+        try:
+            _sync_linked_tag_coll_playlists()
+        except Exception as exc:
+            _say(f"标签合集同步清单失败：{exc}")
     if _on_mirror():
         # 镜像上没有账号，这几张表全部用本机记录顶上（页面上都标了「本机记录」）
         if kind == "likes":
@@ -3682,10 +3699,7 @@ async def me_list(kind: str, page: int = 1, sort: str = ""):
         elif kind == "histories":
             codes = [str(h.get("code")) for h in _state["history"] if h.get("code")]
         elif kind == "playlists":
-            items = [{"id": str(p.get("id")), "title": p.get("title") or "清单",
-                      "cover": (_card_for((p.get("items") or [""])[0]).get("cover") or ""),
-                      "count": len(p.get("items") or []), "stat": f"{len(p.get('items') or [])} 部影片"}
-                     for p in _loc()["playlists"]]
+            items = _local_playlist_cards(False)
             return {"kind": kind, "title": MY_KINDS[kind], "items": items, "page": page,
                     "maxPage": 1, "logged_in": True, "local": True, "uid": "local"}
         else:
@@ -3699,7 +3713,11 @@ async def me_list(kind: str, page: int = 1, sort: str = ""):
             cards.append(_card_for(c))
         return {"kind": kind, "title": MY_KINDS[kind], "items": cards, "page": page,
                 "maxPage": 1, "logged_in": True, "local": True, "uid": "local"}
+    local_pl = _local_playlist_cards(True) if kind == "playlists" else []
     if not _state["cookies"]:
+        if local_pl:
+            return {"kind": kind, "title": MY_KINDS[kind], "items": local_pl, "page": page,
+                    "maxPage": 1, "logged_in": True, "local": True, "uid": "local"}
         return {"kind": kind, "title": MY_KINDS[kind], "items": [], "page": page, "maxPage": 1,
                 "logged_in": False, "hint": "还没有导入 Cookie，先在「账号」页登录或导入 cookies.txt"}
     uid = await asyncio.to_thread(_site_login_uid)
@@ -3718,8 +3736,11 @@ async def me_list(kind: str, page: int = 1, sort: str = ""):
         raise HTTPException(502, f"读取{MY_KINDS[kind]}失败：{exc}")
     if kind == "playlists":
         items = _parse_playlist_cards(html)
+        have = {str(x.get("id")) for x in local_pl}
+        items = local_pl + [x for x in items if str(x.get("id")) not in have]
         return {"kind": kind, "title": MY_KINDS[kind], "items": items, "page": page,
-                "maxPage": parse_max_page(html, page), "logged_in": True, "uid": uid}
+                "maxPage": parse_max_page(html, page), "logged_in": True, "uid": uid,
+                "local": bool(local_pl)}
     items = parse_cards(html, CARD_SEL, 240)
     return {"kind": kind, "title": MY_KINDS[kind], "items": items, "page": page,
             "maxPage": parse_max_page(html, page), "logged_in": True, "uid": uid}
@@ -3917,13 +3938,22 @@ async def _subs_build(page: int, artist_id: str) -> dict[str, Any]:
 @app.get("/api/playlist/{list_id}")
 async def playlist_items(list_id: str, sort: str = ""):
     """清单内页：影片列表 + 每项的 item_id（移除要用）。"""
-    if _on_mirror():
+    if not _on_mirror():
+        try:
+            _sync_linked_tag_coll_playlists()
+        except Exception as exc:
+            _say(f"标签合集同步清单失败：{exc}")
+    if _on_mirror() or any(str(p.get("tag_coll_id") or "") and str(p.get("id")) == str(list_id)
+                           for p in _loc()["playlists"]):
         for p in _loc()["playlists"]:
             if str(p.get("id")) == str(list_id):
+                if not _on_mirror() and not str(p.get("tag_coll_id") or ""):
+                    continue
                 items = [_card_for(str(c)) for c in p.get("items") or [] if c]
                 return {"id": str(list_id), "title": p.get("title") or "清单",
                         "items": items, "maxPage": 1, "local": True,
-                        "description": p.get("description") or ""}
+                        "description": p.get("description") or "",
+                        "tag_coll_id": str(p.get("tag_coll_id") or "")}
         raise HTTPException(404, "本机没有这个清单")
     if not re.fullmatch(r"\d+", list_id or ""):
         raise HTTPException(400, "清单 id 需要是数字")
@@ -4156,12 +4186,20 @@ async def playlist_rename(list_id: str, body: dict[str, Any]):
         raise HTTPException(400, "缺少清单 id")
     loc = _loc()
     hit = next((p for p in (loc.get("playlists") or []) if str(p.get("id")) == lid), None)
-    if _on_mirror():
+    if _on_mirror() or (hit and hit.get("tag_coll_id")):
         if not hit:
             raise HTTPException(404, "本机没有这个清单")
         old = str(hit.get("title") or "")
         hit["title"] = title
         hit["at"] = time.time()
+        cid = str(hit.get("tag_coll_id") or "")
+        if cid:
+            data = _tag_colls()
+            for c in data:
+                if str(c.get("id")) == cid:
+                    c["name"] = title[:60]
+                    break
+            _save_tag_colls(data)
         save_state()
         return {"ok": True, "id": lid, "title": title, "old": old, "local": True}
     if not _state["cookies"]:
@@ -9859,6 +9897,84 @@ def _tag_coll_items(coll: dict[str, Any], ctx: Optional[dict[str, Any]] = None) 
     return out
 
 
+def _tag_coll_playlist_sync(coll: dict[str, Any], ctx: Optional[dict[str, Any]] = None,
+                            create: bool = False, title: Optional[str] = None
+                            ) -> tuple[Optional[dict[str, Any]], bool]:
+    """把标签合集当前成员同步进本机清单（v508）。
+
+    清单用 tag_coll_id 指回合集；成员实时取 _tag_coll_items 的 code，
+    封面/标题快照一起补进 lib，清单页和清单内页都能直接显示。返回 (清单, 是否新建)。
+    """
+    loc = _loc()
+    pls = loc.setdefault("playlists", [])
+    pid = str(coll.get("playlist_id") or "")
+    hit = next((p for p in pls if pid and str(p.get("id")) == pid), None)
+    if hit is None:
+        hit = next((p for p in pls if str(p.get("tag_coll_id") or "") == str(coll.get("id") or "")), None)
+    created = False
+    if hit is None:
+        if not create:
+            return None, False
+        taken = {str(p.get("id") or "") for p in pls}
+        pid = _pl_new_id(taken)
+        hit = {"id": pid, "title": str(title or coll.get("name") or "标签合集")[:80],
+               "description": "来自标签合集，成员自动同步", "items": [], "at": time.time(),
+               "tag_coll_id": str(coll.get("id") or ""), "synced": True}
+        pls.insert(0, hit)
+        created = True
+    if pid and str(coll.get("playlist_id") or "") != pid:
+        coll["playlist_id"] = pid
+    hit["tag_coll_id"] = str(coll.get("id") or "")
+    hit["synced"] = True
+    hit["description"] = "来自标签合集「%s」，成员自动同步" % str(coll.get("name") or "")[:60]
+    if title is not None and str(title).strip():
+        hit["title"] = str(title).strip()[:80]
+    items = _tag_coll_items(coll, ctx)
+    codes: list[str] = []
+    lib = loc.setdefault("lib", {})
+    for it in items:
+        code = str(it.get("code") or "").strip()
+        if not code or code in codes:
+            continue
+        codes.append(code)
+        snap = lib.get(code)
+        if not isinstance(snap, dict):
+            snap = {}
+            lib[code] = snap
+        for src, dst in (("title", "title"), ("cover", "cover"), ("author", "artist"), ("genre", "genre")):
+            val = it.get(src)
+            if val and snap.get(dst) != val:
+                snap[dst] = val
+        if not snap.get("at"):
+            snap["at"] = time.time()
+    if hit.get("items") != codes:
+        hit["items"] = codes
+    if created or "sync_at" not in hit:
+        hit["sync_at"] = time.time()
+    return hit, created
+
+
+def _sync_linked_tag_coll_playlists(ctx: Optional[dict[str, Any]] = None) -> bool:
+    """把所有已关联清单的标签合集对齐一遍；有改动才写盘。"""
+    data = _tag_colls()
+    if not any(str(c.get("playlist_id") or "") for c in data):
+        return False
+    loc = _loc()
+    before = json.dumps(loc, ensure_ascii=False, sort_keys=True)
+    for c in data:
+        if not str(c.get("playlist_id") or ""):
+            continue
+        try:
+            _tag_coll_playlist_sync(c, ctx, create=False)
+        except Exception as exc:
+            _say(f"标签合集同步清单失败：{exc}")
+    after = json.dumps(loc, ensure_ascii=False, sort_keys=True)
+    changed = before != after
+    if changed:
+        save_state()
+    return changed
+
+
 async def _tags_orig_of(d: dict[str, Any]) -> list[str]:
     """这条下载最初带的标签。
 
@@ -9972,13 +10088,18 @@ def tag_colls_list():
     except Exception as exc:
         _say(f"自动标签合集回填失败：{exc}")
     ctx = _tag_coll_context()
+    try:
+        _sync_linked_tag_coll_playlists(ctx)
+    except Exception as exc:
+        _say(f"标签合集同步清单失败：{exc}")
     out = []
     for c in _tag_colls():
         items = _tag_coll_items(c, ctx)
         out.append({"id": c.get("id") or "", "name": c.get("name") or "未命名合集",
                     "tags": c.get("tags") or [], "at": c.get("at") or 0,
                     "auto": bool(c.get("auto") or False),
-                    "count": len(items), "items": items})
+                    "count": len(items), "items": items,
+                    "playlist_id": str(c.get("playlist_id") or "")})
     # 直接返回紧凑 JSON，绕过 FastAPI 对大嵌套 dict 的逐字段编码；这是纯界面读取接口，
     # 不需要经过响应模型。数据不变时内容完全等价，前端照样按 JSON 解析。
     body = json.dumps({"colls": out}, ensure_ascii=False, separators=(",", ":"))
@@ -10004,6 +10125,25 @@ async def tag_colls_create(body: dict[str, Any]):
     return {"ok": True, "id": cid}
 
 
+@app.post("/api/tag-colls/sync")
+async def tag_colls_sync(body: dict[str, Any]):
+    """把标签合集添加／同步到侧边栏的播放清单；重复点击就再对齐一次。"""
+    cid = str(body.get("id") or "")
+    data = _tag_colls()
+    hit = next((c for c in data if str(c.get("id")) == cid), None)
+    if not hit:
+        raise HTTPException(404, "没有这个合集")
+    ctx = _tag_coll_context()
+    pl, created = _tag_coll_playlist_sync(hit, ctx, create=True)
+    if pl is None:
+        raise HTTPException(500, "没能创建清单")
+    _save_tag_colls(data)
+    save_state()
+    return {"ok": True, "id": cid, "playlist_id": str(pl.get("id") or ""),
+            "title": str(pl.get("title") or ""), "created": created,
+            "count": len(pl.get("items") or [])}
+
+
 @app.post("/api/tag-colls/edit")
 async def tag_colls_edit(body: dict[str, Any]):
     """改名 / 改绑定标签。"""
@@ -10012,6 +10152,7 @@ async def tag_colls_edit(body: dict[str, Any]):
     hit = next((c for c in data if str(c.get("id")) == cid), None)
     if not hit:
         raise HTTPException(404, "没有这个合集")
+    old_name = str(hit.get("name") or "")
     if "name" in body:
         name = str(body.get("name") or "").strip()
         if not name:
@@ -10023,6 +10164,11 @@ async def tag_colls_edit(body: dict[str, Any]):
             raise HTTPException(400, "至少选一个标签")
         hit["tags"] = tags
     _save_tag_colls(data)
+    if hit.get("playlist_id"):
+        pl, _ = _tag_coll_playlist_sync(hit, _tag_coll_context(), create=False,
+                                        title=str(hit.get("name") or "") if str(hit.get("name") or "") != old_name else None)
+        if pl is not None:
+            save_state()
     return {"ok": True, "id": cid}
 
 
@@ -10033,7 +10179,16 @@ async def tag_colls_delete(body: dict[str, Any]):
     left = [c for c in data if str(c.get("id")) != cid]
     if len(left) == len(data):
         raise HTTPException(404, "没有这个合集")
+    hit = next(c for c in data if str(c.get("id")) == cid)
     _save_tag_colls(left)
+    pid = str(hit.get("playlist_id") or "")
+    if pid:
+        loc = _loc()
+        pls = loc.get("playlists") or []
+        kept = [p for p in pls if str(p.get("id")) != pid and str(p.get("tag_coll_id") or "") != cid]
+        if len(kept) != len(pls):
+            loc["playlists"] = kept
+            save_state()
     return {"ok": True, "id": cid}
 
 
@@ -10064,6 +10219,10 @@ async def tag_colls_member(body: dict[str, Any]):
     hit["pinned"] = pinned
     hit["excluded"] = excluded
     _save_tag_colls(data)
+    if hit.get("playlist_id"):
+        pl, _ = _tag_coll_playlist_sync(hit, _tag_coll_context(), create=False)
+        if pl is not None:
+            save_state()
     return {"ok": True, "id": cid, "path": path, "add": add}
 
 

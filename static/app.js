@@ -2686,6 +2686,87 @@ function plListHtml(items) {
 
 let _plCache = { id: '', d: null };        // 切方块/列表时不重新拉一遍接口
 
+// v508：合集点开后的内部排序（标签合集详情、播放清单详情共用同一套选项）。
+const COLLECTION_SORTS = [
+  ['default', '默认顺序'],
+  ['titleAsc', '标题 A→Z'], ['titleDesc', '标题 Z→A'],
+  ['sizeDesc', '大小 大→小'], ['sizeAsc', '大小 小→大'],
+  ['durDesc', '时长 长→短'], ['durAsc', '时长 短→长'],
+  ['authorAsc', '作者 A→Z'], ['authorDesc', '作者 Z→A'],
+  ['genreAsc', '类型 A→Z'],
+];
+function collectionSortMode(key, options = COLLECTION_SORTS) {
+  let v = 'default';
+  try { v = localStorage.getItem(key) || 'default'; } catch (e) {}
+  return options.some(x => x[0] === v) ? v : 'default';
+}
+function collectionSortOptions(items) {
+  const arr = items || [];
+  return COLLECTION_SORTS.filter(([v]) => {
+    if (v.startsWith('size')) return arr.some(x => Number(x.size || 0) > 0);
+    if (v.startsWith('dur')) return arr.some(x => collectionSortDuration(x.duration) > 0);
+    if (v.startsWith('author')) return arr.some(x => String(x.artist || x.author || '').trim());
+    if (v.startsWith('genre')) return arr.some(x => String(x.genre || '').trim());
+    return true;
+  });
+}
+function collectionSortDuration(v) {
+  if (typeof v === 'number') return v;
+  const parts = String(v || '').split(':').map(x => Number(x));
+  if (!parts.length || parts.some(x => !Number.isFinite(x))) return 0;
+  return parts.reduce((n, x) => n * 60 + x, 0);
+}
+function collectionSortItems(items, mode) {
+  if (!mode || mode === 'default') return items || [];
+  const dir = mode.endsWith('Desc') ? -1 : 1;
+  const val = x => {
+    if (mode.startsWith('title')) return String(x.title || x.name || '');
+    if (mode.startsWith('size')) return Number(x.size || 0);
+    if (mode.startsWith('dur')) return collectionSortDuration(x.duration);
+    if (mode.startsWith('author')) return String(x.artist || x.author || '');
+    return String(x.genre || '');
+  };
+  return (items || []).map((x, i) => ({ x, i })).sort((a, b) => {
+    const va = val(a.x), vb = val(b.x);
+    const c = typeof va === 'number' ? va - vb : va.localeCompare(vb, 'zh-CN', { numeric: true });
+    return c * dir || a.i - b.i;
+  }).map(o => o.x);
+}
+function collectionSortControlHtml(prefix, mode, options = COLLECTION_SORTS) {
+  const cur = (options.find(x => x[0] === mode) || options[0])[1];
+  return `<div class="dl-vswbox coll-inner-sortbox" id="${prefix}SortBox">
+    <button class="dl-vs-toggle" id="${prefix}SortToggle" title="给当前合集里的视频排序"><span>排序</span><i class="dl-vs-cur">${esc(cur)}</i><b class="dl-vs-caret">▾</b></button>
+    <div class="dl-vs-pop" id="${prefix}SortPop" role="menu">${options.map(([v, label]) => `<button data-coll-sort-val="${v}" class="${mode === v ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>
+  </div>`;
+}
+function wireCollectionSortControl(prefix, key, onPick) {
+  const box = document.getElementById(prefix + 'SortBox');
+  const toggle = document.getElementById(prefix + 'SortToggle');
+  if (!box || !toggle) return;
+  toggle.onclick = ev => {
+    ev.stopPropagation();
+    const open = !box.classList.contains('open');
+    box.classList.toggle('open', open);
+    toggle.classList.toggle('open', open);
+    if (open) {
+      if (typeof _fitDlVsPop === 'function') _fitDlVsPop(box);
+      requestAnimationFrame(() => { if (typeof _fitDlVsPop === 'function') _fitDlVsPop(box); });
+      const closer = e => {
+        if (box.contains(e.target)) return;
+        box.classList.remove('open'); toggle.classList.remove('open');
+        document.removeEventListener('mousedown', closer, true);
+      };
+      document.addEventListener('mousedown', closer, true);
+    }
+  };
+  box.querySelectorAll('[data-coll-sort-val]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    try { localStorage.setItem(key, b.dataset.collSortVal); } catch (e) {}
+    box.classList.remove('open'); toggle.classList.remove('open');
+    onPick(b.dataset.collSortVal);
+  });
+}
+
 async function openPlaylist(listId, keepView) {
   if (!keepView) pushView('playlist');
   const mySeq = viewSeq;
@@ -2703,19 +2784,23 @@ async function openPlaylist(listId, keepView) {
   // 「本机有没有这部」靠下载库判：15 秒缓存够用，不每次打接口
   try { await refreshDlLib(); } catch (e) {}
   if (mySeq !== viewSeq) return;
-  const items = d.items || [];
+  const rawItems = d.items || [];
+  const plSortOpts = collectionSortOptions(rawItems);
+  const plInnerKey = 'plInnerSort:' + String(listId);
+  const plSort = collectionSortMode(plInnerKey, plSortOpts);
+  const items = collectionSortItems(rawItems, plSort);
   const tiles = plView !== 'list';
   const nLocal = items.filter(x => plLocalOf(x.code, x.title).has).length;
   view.innerHTML = `<h1><span id="plTitle">${esc(d.title || '清单 ' + listId)}</span>`
     + ` <button class="dl-pen pl-title-pen" id="plRename" title="给这个清单改名">✎</button>`
     + ` <button class="mini pl-share-btn" id="plShareOne" title="把这一个清单（连同封面）导成一份 json 发给别人">📤 分享</button>`
-    + ` <small style="font-size:12px;color:var(--muted)">${items.length} 部影片</small></h1>`
+    + ` <small style="font-size:12px;color:var(--muted)">${rawItems.length} 部影片</small></h1>`
     + `<div class="actions"><button id="playAll" class="primary">▶ 从第一集播放</button><button id="backList">← 返回清单列表</button>`
     + `<span class="pl-locsum">${nLocal ? `本机已有 ${nLocal} 部` : '本机一部都没有'}</span>`
     + `<div class="dl-viewsw pl-viewsw">
         <button id="plViewTiles" class="${tiles ? 'on' : ''}" title="这部清单里的片子一张封面一个">▦ 方块</button>
         <button id="plViewList" class="${!tiles ? 'on' : ''}" title="这部清单里的片子一行一个，带更多文字">≡ 列表</button>
-      </div></div>`
+      </div>${collectionSortControlHtml('plInner', plSort, plSortOpts)}</div>`
     + (items.length ? (tiles ? `<div class="grid">${items.map(plCardHtml).join('')}</div>` : plListHtml(items))
       : `<div class="empty">这部清单里还没有片子</div>`);
 
@@ -2738,6 +2823,7 @@ async function openPlaylist(listId, keepView) {
   const lBtn = document.getElementById('plViewList');
   if (tBtn) tBtn.onclick = () => { if (plView !== 'grid') { plView = 'grid'; savePlView(); openPlaylist(listId, true); } };
   if (lBtn) lBtn.onclick = () => { if (plView !== 'list') { plView = 'list'; savePlView(); openPlaylist(listId, true); } };
+  wireCollectionSortControl('plInner', plInnerKey, () => openPlaylist(listId, true));
 
   const plRen = document.getElementById('plRename');
   if (plRen) plRen.onclick = e => {
@@ -5244,7 +5330,7 @@ async function renderTagCollPage(allItems, force) {
         </div>
       </div>
       <div class="tc-bind">${(c.tags || []).map(t => `<span class="tc-bindchip">${esc(_tagLabel(t))}</span>`).join('') || '<span class="hint">没有绑定标签（成员全靠手勾）</span>'}</div>
-      ${innerTypeBar}
+      <div class="tc-detail-tools">${innerTypeBar}<span class="tc-sp"></span>${innerSortHtml}</div>
       ${items.length ? (shownItems.length ? tcItemOf(c, shownItems) : '<div class="empty">这个类型下还没有视频。</div>') : '<div class="empty">这个合集里还没有视频。</div>'}
     </div>`;
   };
@@ -5294,9 +5380,14 @@ async function renderTagCollPage(allItems, force) {
   [...tcInnerGenreCounts.entries()].filter(([g]) => g !== '未分类' && !tcGenreOrder.includes(g))
     .sort((a, b) => b[1] - a[1]).forEach(([g, n]) => innerGenreChips.push([g, n]));
   if (tcInnerGenreCounts.has('未分类')) innerGenreChips.push(['未分类', tcInnerGenreCounts.get('未分类')]);
-  const innerItems = openColl
+  const innerBase = openColl
     ? (openColl.items || []).filter(it => !state.tcCollGenre || tcItemGenre(it) === state.tcCollGenre)
     : [];
+  const tcInnerSortOpts = collectionSortOptions(innerBase);
+  const tcInnerKey = 'tcInnerSort:' + String(openColl ? openColl.id : '');
+  const tcInnerSort = collectionSortMode(tcInnerKey, tcInnerSortOpts);
+  const innerItems = collectionSortItems(innerBase, tcInnerSort);
+  const innerSortHtml = collectionSortControlHtml('tcInner', tcInnerSort, tcInnerSortOpts);
   const collHtml = !colls.length
     ? '<div class="empty">还没有标签合集。在上面勾几个视频，点「＋ 用勾选建合集」就能建。</div>'
     : openColl
@@ -5976,6 +6067,7 @@ async function renderTagCollPage(allItems, force) {
     await renderTagCollPage(allItems, 'local');
     view.scrollTop = y;
   };
+  wireCollectionSortControl('tcInner', tcInnerKey, () => refreshKeep());
   const sortBox = document.getElementById('tcCollSortBox');
   const sortToggle = document.getElementById('tcCollSortToggle');
   if (sortToggle && sortBox) {
@@ -6018,6 +6110,7 @@ async function renderTagCollPage(allItems, force) {
     const curInner = innerViewOf(c.id);
     const rows = [];
     if (!inDetail) rows.push(['open', '↗ 打开合集', '点开看这个合集里的视频']);
+    rows.push(['sync', c.playlist_id ? '🔄 同步到清单页' : '📋 添加到清单页', '把合集同步成侧边栏「清单」里的播放清单，以后成员变化会跟着更新', false, false]);
     rows.push(['play', '▶ 播放全部', q.length ? '从这个合集的第一条开始连着播' : '这个合集里还没有能播的视频', !q.length, false]);
     rows.push(['iview', curInner === 'list' ? '▦ 合集内改用方块显示' : '≡ 合集内改用列表显示', '只改这个合集里视频的排法', false, false]);
     rows.push(['edit', '✎ 改名 / 重选标签', '给这个合集改名、重选绑定的标签', false, false]);
@@ -6063,6 +6156,15 @@ async function renderTagCollPage(allItems, force) {
         if (act === 'open') {
           const b = host.matches('[data-coll-open]') ? host : host.querySelector('[data-coll-open]');
           if (b) b.click();
+        } else if (act === 'sync') {
+          try {
+            const r = await api('/api/tag-colls/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+            c.playlist_id = r.playlist_id || '';
+            toast((r.created ? '已添加到清单页：' : '已同步到清单页：') + `${r.title}（${r.count} 部影片）`);
+            await refresh();
+          } catch (err) {
+            toast('同步失败：' + apiErr(err), 5000);
+          }
         } else if (act === 'play') {
           if (!q.length) { toast('这个合集里还没有能播的视频'); return; }
           if (typeof playLocal === 'function') playLocal(q[0], { queue: q, index: 0, keepOrder: true, autoplay: true });
