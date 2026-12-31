@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v508"
+APP_VER = "v509"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -5252,36 +5252,112 @@ def _webpage_title(url: str, referer: str = "") -> str:
     return _clean_title(title)
 
 
-def _bili_season_entries(url: str) -> list[dict[str, Any]]:
-    """yt-dlp 把 B 站单集页当单条时，从 view API 把所属 ugc_season 展开成分集。"""
-    m = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I)
+def _bili_video_info(url: str) -> tuple[str, dict[str, Any]]:
+    """取 B 站 view API 的 data；失败抛错，交给调用方区分「不是合集」和「没查到」。"""
+    m = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url or "", re.I)
     if not m:
-        return []
+        return "", {}
     buv = "buvid3=" + uuid.uuid4().hex.upper() + "infoc"
     hdr = ["-H", f"User-Agent: {UA}", "-H", "Referer: https://www.bilibili.com/",
            "-H", "Accept: application/json"]
-    try:
-        r = _curl(["-sSL", "--compressed", "--max-time", "20", "-b", buv,
-                   f"https://api.bilibili.com/x/web-interface/view?bvid={m.group(1)}"] + hdr, timeout=25)
-        d = json.loads(r.stdout.decode("utf-8", "replace"))
-        ug = ((d.get("data") or {}).get("ugc_season") or {})
-        eps = []
-        for sec in (ug.get("sections") or []):
-            eps += (sec.get("episodes") or [])
-        out = []
+    r = _curl(["-sSL", "--compressed", "--max-time", "20", "-b", buv,
+               f"https://api.bilibili.com/x/web-interface/view?bvid={m.group(1)}"] + hdr, timeout=25)
+    raw = json.loads(r.stdout.decode("utf-8", "replace"))
+    if raw.get("code") not in (0, None):
+        raise RuntimeError(f"B站 view code={raw.get('code')} {str(raw.get('message') or '')[:80]}")
+    return m.group(1), (raw.get("data") or {})
+
+
+def _bili_season_payload(bv: str, data: dict[str, Any]) -> dict[str, Any]:
+    """把 view API 的「合集 / 多 P 视频」整理成统一分集结构。
+
+    B 站有两种常见形态：
+    1. ugc_season（合集，可能跨多个 BV，sections 里是 episodes）；
+    2. 一个 BV 下多个 pages（分 P 视频，比如 16 个展台片段）。
+    以前只认第一种，第二种列表是空的；第一种又只把 uploader 带回接口，丢了合集名。
+    """
+    ug = data.get("ugc_season") or {}
+    eps: list[dict[str, Any]] = []
+    for sec in (ug.get("sections") or []):
+        eps += (sec.get("episodes") or [])
+    owner = str((data.get("owner") or {}).get("name") or "")
+    pic = str(data.get("pic") or "")
+    if eps:
+        title = str(ug.get("title") or data.get("title") or "").strip()
+        pid = str(ug.get("id") or "").strip()
+        entries: list[dict[str, Any]] = []
         for i, ep in enumerate(eps, 1):
-            bv = ep.get("bvid") or m.group(1)
-            pg = ep.get("page") or {}
-            u = f"https://www.bilibili.com/video/{bv}"
-            if int(pg.get("page") or 1) > 1:
-                u += "?p=" + str(pg["page"])
-            out.append({"webpage_url": u, "id": bv,
-                        "title": ep.get("title") or pg.get("part") or f"第{i}集",
-                        "duration": pg.get("duration") or 0,
-                        "thumbnail": (ep.get("arc") or {}).get("pic") or "",
-                        "album": str(ug.get("title") or ""),
-                        "uploader": str(((ep.get("arc") or {}).get("author") or {}).get("name") or "")})
-        return out
+            ebv = str(ep.get("bvid") or bv)
+            ep_title = str(ep.get("title") or "").strip()
+            ep_page = ep.get("page") or {}
+            # 合集里每一个视频自己还可能带多个分 P：ugc_season 的 episodes[i].pages
+            # 才是完整分 P 列表；ep.page 只是默认播的那一个。以前只认 ep.page，
+            # 结果合集里「一个视频再带 P1 / P2 / …」的后续分 P 全被漏掉。
+            pages = ep.get("pages") or ([ep_page] if ep_page else [])
+            if not pages:
+                pages = [{}]
+            thumb = (ep.get("arc") or {}).get("pic") or pic
+            ep_uploader = str(((ep.get("arc") or {}).get("author") or {}).get("name") or owner)
+            multi_page = len(pages) > 1
+            for j, pg in enumerate(pages, 1):
+                pno = int(pg.get("page") or (j if multi_page else ep_page.get("page") or 1))
+                part = str(pg.get("part") or "").strip()
+                u = f"https://www.bilibili.com/video/{ebv}"
+                if pno > 1:
+                    u += "?p=" + str(pno)
+                if multi_page:
+                    # P 号、分 P 名放前面：标题太长时文件名按 120 字截断，放末尾会把
+                    # 分 P 信息截没，导致同一视频的多个分 P 互相覆盖。
+                    if part and part != ep_title:
+                        # 分 P 名本身已经写了 P1 / P2-by… 就不再叠一层「P1 · P1-by」。
+                        has_pno = re.match(rf"(?i)^p\s*0*{pno}(?!\d)", part)
+                        etitle = f"{part}｜{ep_title}" if has_pno else f"P{pno} · {part}｜{ep_title}"
+                    else:
+                        etitle = f"P{pno}｜{ep_title}"
+                else:
+                    etitle = ep_title or part or f"第{i}集"
+                entries.append({
+                    "webpage_url": u, "id": ebv,
+                    "title": etitle.strip(),
+                    "duration": pg.get("duration") or 0,
+                    "thumbnail": thumb,
+                    "album": title,
+                    "uploader": ep_uploader,
+                    "playlist_id": pid,
+                    "playlist_title": title,
+                })
+        return {"bvid": bv, "album": title, "playlist_id": pid, "entries": entries, "uploader": owner}
+    pages = data.get("pages") or []
+    if len(pages) > 1:
+        album = str(data.get("title") or "").strip()
+        entries = []
+        for i, pg in enumerate(pages, 1):
+            pno = int(pg.get("page") or i)
+            part = str(pg.get("part") or "").strip()
+            etitle = f"P{pno} {part}".strip() if part else f"P{pno} 第{pno}集"
+            entries.append({
+                "webpage_url": f"https://www.bilibili.com/video/{bv}?p={pno}", "id": bv,
+                "title": etitle,
+                "duration": pg.get("duration") or 0,
+                "thumbnail": pic, "album": album, "uploader": owner,
+                "playlist_id": bv, "playlist_title": album,
+            })
+        return {"bvid": bv, "album": album, "playlist_id": bv, "entries": entries, "uploader": owner}
+    return {"bvid": bv, "album": "", "playlist_id": "", "entries": [], "uploader": owner}
+
+
+def _bili_season_info(url: str) -> dict[str, Any]:
+    """公开 view API 取合集/多 P 元数据；网络或接口失败会抛异常。"""
+    bv, data = _bili_video_info(url)
+    if not bv or not data:
+        return {"bvid": "", "album": "", "playlist_id": "", "entries": [], "uploader": ""}
+    return _bili_season_payload(bv, data)
+
+
+def _bili_season_entries(url: str) -> list[dict[str, Any]]:
+    """yt-dlp 把 B 站单集页当单条时，从 view API 把所属合集或分 P 展开成分集。"""
+    try:
+        return list(_bili_season_info(url).get("entries") or [])
     except Exception:
         return []
 
@@ -5368,16 +5444,35 @@ async def api_site_list(url: str = ""):
     except Exception:
         raise HTTPException(502, "yt-dlp 返回不是 JSON")
     entries = data.get("entries") or []
-    if not entries and re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I):
-        entries = _bili_season_entries(url)
+    bili_list = _is_bili_url(url)
+    # B 站单视频页：yt-dlp 有时把多 P 当成「播放列表」返回，却把每条的标题丢成
+    # 空串；合集页又可能直接当单条。统一优先用 view API 的规范分集（合集 / 多 P），
+    # 这样列表里的标题、P 号、合集名都一致，下载落盘也能按合集名归进子目录。
+    if bili_list and re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", url, re.I):
+        canon = await asyncio.to_thread(_bili_season_entries, url)
+        if canon:
+            entries = canon
     items = []
     for e in entries:
         u = e.get("webpage_url") or e.get("original_url") or e.get("url") or ""
+        if not u.startswith(("http://", "https://")) and bili_list:
+            eid = str(e.get("id") or "")
+            if eid:
+                u = "https://www.bilibili.com/video/" + eid
+        # 合集名优先用条目自带的（_bili_season_payload 展开的合集 / 多 P），
+        # yt-dlp 的 B 站列表常常没有 playlist_title，这时退回顶层 title。
+        album = str(e.get("album") or data.get("playlist_title") or "").strip()
+        if not album and bili_list:
+            album = str(data.get("title") or "").strip()
+        uploader = str(e.get("uploader") or data.get("uploader") or "").strip()
+        pid = str(e.get("playlist_id") or "").strip()
+        ptitle = str(e.get("playlist_title") or album or "").strip()
         items.append({"title": e.get("title") or "", "id": e.get("id") or "", "url": u,
                       "duration": e.get("duration") or 0,
                       "thumbnail": e.get("thumbnails")[-1]["url"] if e.get("thumbnails") else (e.get("thumbnail") or ""),
-                      "album": str(data.get("playlist_title") or ""),
-                      "uploader": str(data.get("uploader") or "")})
+                      "album": album, "uploader": uploader,
+                      **({"playlist_id": pid} if pid else {}),
+                      **({"playlist_title": ptitle} if ptitle else {})})
     return items
 
 
@@ -9027,6 +9122,106 @@ async def _sync_download_playlists() -> dict:
 async def downloads_sync_playlists():
     """补全旧下载的播放清单归属并归到一起（可重复调用）。"""
     return await _sync_download_playlists()
+
+
+_BILI_ALBUM_FLAG = DATA_DIR / "bili_album_v1.flag"
+
+
+async def _sync_bili_albums(force: bool = False) -> dict[str, Any]:
+    """把旧版漏掉合集名的 B 站外链下载补回合集归属，并挪进对应子合集。
+
+    旧版列分集时把 _bili_season_entries 里入口自带的 album 丢了，结果 128 集
+    只落成一个扁平的「bilibili」大文件夹。这里按记录保存的 referer（当初用来
+    列分集的视频页）重新取一次资料，只对确实是多集合集 / 多 P 的成员补字段；
+    单视频直接下载、没有 referer 的记录不动。幂等，可手动重跑。
+    """
+    async with _PLAYLIST_SYNC_LOCK:
+        if not force and _BILI_ALBUM_FLAG.exists():
+            return {"ok": True, "skipped": True, "matched": 0, "updated": 0, "moved": 0}
+        root = DATA_DIR / "downloads"
+        groups: dict[str, list[dict[str, Any]]] = {}
+        active = 0
+        for rec in list(_state["downloads"]):
+            if _genre_label(str(rec.get("genre") or "")) != LINK_GENRE:
+                continue
+            if not _is_bili_url(str(rec.get("src") or "")):
+                continue
+            if rec.get("subalbum"):
+                continue
+            p = Path(str(rec.get("path") or ""))
+            if not p.is_file():
+                continue
+            prog = _progress.get(str(p)) or {}
+            if prog.get("status") in ("queued", "downloading", "paused"):
+                active += 1
+                continue
+            mref = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", str(rec.get("referer") or ""), re.I)
+            if not mref:
+                continue
+            groups.setdefault(mref.group(1), []).append(rec)
+        matched = updated = 0
+        failures: list[str] = []
+        albums: dict[str, str] = {}
+        for ref_bv, recs in groups.items():
+            try:
+                info = await asyncio.to_thread(_bili_season_info, "https://www.bilibili.com/video/" + ref_bv)
+            except Exception as exc:
+                failures.append(ref_bv)
+                _say(f"B站合集信息获取失败 {ref_bv}：{exc}")
+                continue
+            entries = info.get("entries") or []
+            album = _safe_name(str(info.get("album") or ""), 60)
+            if len(entries) < 2 or not album:
+                continue
+            member_bvs = {str(e.get("id") or "") for e in entries if e.get("id")}
+            pid = re.sub(r"[^0-9A-Za-z_-]", "", str(info.get("playlist_id") or ""))[:40]
+            ptitle = _safe_name(str(info.get("album") or album), 80) or album
+            hit = 0
+            for rec in recs:
+                msrc = re.search(r"bilibili\.com/video/(BV[0-9A-Za-z]+)", str(rec.get("src") or ""), re.I)
+                if not msrc or msrc.group(1) not in member_bvs:
+                    continue
+                rec["subalbum"] = album
+                rec["playlist_title"] = ptitle
+                rec["group_title"] = ptitle
+                if pid:
+                    rec["playlist_id"] = pid
+                updated += 1
+                hit += 1
+            if hit:
+                matched += hit
+                albums[ref_bv] = album
+        if updated:
+            save_state()
+        reorg = _reorganize_downloads() if updated else {"moved": 0, "skipped": 0}
+        if updated or reorg.get("moved"):
+            _DL_API_CACHE["data"] = None
+        out = {"ok": True, "refs": len(groups), "matched": matched, "updated": updated,
+               "moved": reorg.get("moved", 0), "active_skipped": active,
+               "albums": albums, "failed": failures}
+        if not failures and not active:
+            try:
+                _BILI_ALBUM_FLAG.write_text(json.dumps({"at": time.time(), **out}, ensure_ascii=False), "utf-8")
+            except OSError:
+                pass
+        return out
+
+
+@app.post("/api/downloads/sync-bili-albums")
+async def downloads_sync_bili_albums():
+    """补全 B 站旧下载的合集归属并整理到子合集（可重复调用）。"""
+    return await _sync_bili_albums(force=True)
+
+
+@app.on_event("startup")
+async def _startup_sync_bili_meta():
+    """升级后补齐 B 站旧下载的子合集；一次没查全（网络失败/有任务在跑）下次启动再试。"""
+    if _BILI_ALBUM_FLAG.exists():
+        return
+    try:
+        await _sync_bili_albums()
+    except Exception as exc:
+        _say(f"B站合集归属补齐失败：{exc}")
 
 
 @app.on_event("startup")

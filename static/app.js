@@ -7818,7 +7818,8 @@ async function renderDownloads(prefetched) {
         if (!list.length) { lkListBox.innerHTML = '<p class="cs-empty">这个地址没有列出分集，换个合集页地址试试。</p>'; return; }
         const dlOne = it => api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
           body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: u,
-                                author: it.album || it.uploader || '', album: it.album || '' }) });
+                                author: it.album || it.uploader || '', album: it.album || '',
+                                playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
         lkListBox.innerHTML = `<div class="cs-bulk"><button class="btn" id="lkDlAll">📥 全部下载（${list.length} 集）</button><button class="mini" id="lkGoQueue">📋 去下载页看队列</button><span class="hint" id="lkBulkTip"></span></div><div class="cs-grid">` + list.map(it => `
           <div class="cs-tile" data-url="${esc(it.url || '')}" data-title="${esc(it.title || '')}">
             <div class="cs-thumb">${it.thumbnail ? `<img loading="lazy" src="${esc(imgSrc(it.thumbnail))}">` : ''}<span class="cs-dur">${it.duration ? esc(fmtDur(it.duration)) : ''}</span></div>
@@ -10187,7 +10188,7 @@ async function showCustomSite(url) {
         tile.querySelector('.b-dl').onclick = async () => {
           try {
             const it = list.find(x => (x.url || '') === tile.dataset.url) || {};
-            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, mode: 'ytdlp', referer: url, author: it.album || it.uploader || '', album: it.album || '' }) });
+            await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ url: tile.dataset.url, title: tile.dataset.title, mode: 'ytdlp', referer: url, author: it.album || it.uploader || '', album: it.album || '', playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
             toast('已排进队列');
           } catch (e) { toast('下载失败：' + e.message); }
         };
@@ -10201,8 +10202,9 @@ async function showCustomSite(url) {
             const it = list[idx++];
             try {
               await api('/api/download', { method:'POST', headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: url,
-                                      author: it.album || it.uploader || '', album: it.album || '' }) });
+        body:JSON.stringify({ url: it.url, title: it.title, mode: 'ytdlp', referer: url,
+                                      author: it.album || it.uploader || '', album: it.album || '',
+                                      playlist_id: it.playlist_id || '', playlist_title: it.playlist_title || it.album || '' }) });
               ok++;
             } catch (e) { bad++; }
             tip.textContent = `已排 ${ok + bad}/${list.length}${bad ? '（失败 ' + bad + '）' : ''}`;
