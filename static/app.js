@@ -384,6 +384,7 @@ async function api(path, opts) {
   const o = opts ? { ...opts } : {};
   const hasBody = typeof o.body === 'string' && o.body.length > 0;
   if (hasBody) o.headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+  if (!o.priority) o.priority = 'high';   // 切页/收藏/播放操作优先于封面排队
   const r = await fetch(path, o);
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
   return r.json();
@@ -391,7 +392,16 @@ async function api(path, opts) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // 封面统一走后端代理：图床证书主机名不匹配，浏览器直连必然裂图
 // 本地文件的封面是本站相对路径（/api/local-thumb?…），不能再套一层代理
-const imgSrc = u => !u ? '' : (/^\/(?!\/)/.test(u) ? u : `/api/img?url=${encodeURIComponent(u)}`);
+// 外链封面换用另一个回环主机名访问同一个服务：浏览器按主机名分连接池，
+// 慢图床再多也只占图片的连接；页面接口和高优先级操作不会被堵在图片后面。
+const _imgAltOrigin = (() => {
+  try {
+    const h = location.hostname, p = location.port;
+    if (!p || (h !== 'localhost' && h !== '127.0.0.1')) return '';
+    return `${location.protocol}//${h === 'localhost' ? '127.0.0.1' : 'localhost'}:${p}`;
+  } catch (e) { return ''; }
+})();
+const imgSrc = u => !u ? '' : (/^\/(?!\/)/.test(u) ? u : `${_imgAltOrigin}/api/img?url=${encodeURIComponent(u)}`);
 
 // 网页视频卡片预览图上的「已下载」角标：按 code 或归一化标题查本地下载库
 const _dlMarkHtml = (code, title, dl) => {
@@ -1044,8 +1054,28 @@ function releasePlayerFile() {
     if (dv) { try { dv.pause(); } catch (e) {} dv.removeAttribute('src'); dv.load(); }
   } catch (e) {}
 }
+// 切页/重绘时把还没下完的外链封面从浏览器请求队列里撤掉。只把 <img> 从页面删掉，
+// WebView 仍会让旧图占着连接；底图图床一慢，新页的小封面就被堵在后面。
+function cancelImgLoad(im) {
+  try {
+    if (im && !im.complete && /\/api\/img\?/.test(im.src || '')) {
+      im.onload = null; im.onerror = null;
+      im.src = ''; im.removeAttribute('src');
+    }
+  } catch (e) {}
+}
+function cancelViewImgs(root) {
+  if (!root) return;
+  if (root.tagName === 'IMG') cancelImgLoad(root);
+  if (root.querySelectorAll) root.querySelectorAll('img').forEach(cancelImgLoad);
+}
+// 同一页里切换方块/列表、筛选或刷新局部列表也会重绘；统一监听被移走的旧图。
+new MutationObserver(records => {
+  for (const rec of records) rec.removedNodes.forEach(cancelViewImgs);
+}).observe(view, { childList: true, subtree: true });
 function pushView(name) {
   releasePlayerFile();
+  cancelViewImgs(view);
   viewSeq++;
   stopDlBtnPoll();
   if (accPollTimer) { clearInterval(accPollTimer); accPollTimer = null; }

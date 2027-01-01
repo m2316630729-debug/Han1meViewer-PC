@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v521"
+APP_VER = "v522"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -507,6 +507,10 @@ def save_state() -> None:
 # 视频 CDN 与页面站点路由可以相反（片源 CDN t33.cdn2020.com 走代理 451、直连 200；
 # hanime1 的 vdownload.hembed.com 反向）。首次访问某主机两种路线各试一次，记住结果。
 _route: dict[str, bool] = {}  # host -> True = 必须直连
+# 封面图是「可以晚点出现」的资源，不能和页面接口抢线程：图床只用自己的异步连接；
+# 浏览器也把图片放到另一个回环主机名（见 static/app.js 的 imgSrc），并用另一张
+# 连接去加载新页封面。旧页面的图会在切页时取消，绝不排队挡在新页面之前。
+_IMG_FAIL_UNTIL: dict[str, float] = {}
 
 
 def _host(url: str) -> str:
@@ -1085,8 +1089,8 @@ def _looks_like_image(path: Path) -> bool:
             or head.startswith(b"GIF8") or head.startswith(b"RIFF") or head.startswith(b"<svg"))
 
 
-def _curl_image(url: str, path: Path) -> None:
-    """图片专用：-k 跳过证书校验（tutu1.space 等图床证书主机名不匹配）。
+async def _curl_image(url: str, path: Path) -> None:
+    """图片专用异步抓取，可随浏览器断开而取消；跳过证书校验（部分图床证书主机名不匹配）。
 
     路线像页面一样两头试：主站图床（tutu1.space / hembed）通常要代理，
     直连镜像的图床（simg-*.vcwinford.cc）反而只有直连能出图、走代理直接 000。
@@ -1095,20 +1099,73 @@ def _curl_image(url: str, path: Path) -> None:
     host = _host(url)
     route = _route.get(host)
     order = [False, True] if route is None else [route, not route]
-    refs = ([], ["-H", "Referer: https://www.bilibili.com/"],
-            ["-H", "Referer: https://hanime1.me/"], ["-H", f"Referer: {_state['base']}"])
+    refs = (None, "https://www.bilibili.com/", "https://hanime1.me/", _state["base"])
+    deadline = time.monotonic() + 20.0
+    path.unlink(missing_ok=True)
     for np in order:
-        base = ["-skL", "--compressed", "--max-time", "60", "-A", UA]
-        if _state["proxy"] and not np:
-            base += ["-x", _state["proxy"]]
-        for extra in refs:
-            path.unlink(missing_ok=True)
-            r = _curl(base + extra + ["-o", str(path), url], timeout=90)
-            if r.returncode == 0 and path.exists() and path.stat().st_size > 0 and _looks_like_image(path):
-                _route[host] = np
-                return
+        proxy = _state["proxy"] if (_state["proxy"] and not np) else None
+        for ref in refs:
+            left = deadline - time.monotonic()
+            if left < 1.5:
+                break
+            tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
+            try:
+                headers = {"User-Agent": UA, "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"}
+                if ref:
+                    headers["Referer"] = ref
+                tmo = httpx.Timeout(min(7.0, max(1.0, left)), connect=min(3.0, max(1.0, left)))
+                async with httpx.AsyncClient(timeout=tmo, follow_redirects=True, verify=False,
+                                             proxy=proxy, limits=httpx.Limits(max_connections=2)) as client:
+                    async with client.stream("GET", url, headers=headers) as r:
+                        if r.status_code < 400:
+                            total = 0
+                            with tmp.open("wb") as fh:
+                                async for chunk in r.aiter_bytes(64 * 1024):
+                                    total += len(chunk)
+                                    if total > 30 * 1024 * 1024:
+                                        break
+                                    fh.write(chunk)
+                            if total > 0 and _looks_like_image(tmp):
+                                tmp.replace(path)
+                                _route[host] = np
+                                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        if time.monotonic() >= deadline - 1.5:
+            break
     path.unlink(missing_ok=True)
     raise RuntimeError("图片拉取失败")
+
+
+async def _fetch_image_watch(url: str, path: Path, request: Request) -> bool:
+    """在等待图片时盯住浏览器连接；用户切页/关页后尽快取消旧图抓取与上游传输。"""
+    job = asyncio.create_task(_curl_image(url, path))
+    try:
+        while not job.done():
+            done, _ = await asyncio.wait({job}, timeout=0.15)
+            if job in done:
+                break
+            if await request.is_disconnected():
+                job.cancel()
+                try:
+                    await job
+                except BaseException:
+                    pass
+                return False
+        await job
+        return True
+    except BaseException:
+        if not job.done():
+            job.cancel()
+            try:
+                await job
+            except BaseException:
+                pass
+        raise
 
 
 # ── 站点抓取 ───────────────────────────────────────────────────────────────
@@ -2087,7 +2144,7 @@ def favicon():
 
 
 @app.get("/api/img")
-async def proxy_image(url: str = Query(...)):
+async def proxy_image(request: Request, url: str = Query(...)):
     if not url.startswith("http"):
         raise HTTPException(400, "需要图片地址")
     key = re.sub(r"[^a-zA-Z0-9]+", "_", url)[-120:]
@@ -2096,11 +2153,21 @@ async def proxy_image(url: str = Query(...)):
         ext = "jpg"
     path = IMG_DIR / f"{key}.{ext}"
     if not path.exists() or path.stat().st_size == 0 or not _looks_like_image(path):
+        if _IMG_FAIL_UNTIL.get(str(path), 0.0) > time.monotonic():
+            raise HTTPException(502, "图片暂时拉取失败")
         try:
-            await asyncio.to_thread(_curl_image, url, path)
+            if not await _fetch_image_watch(url, path, request):
+                return Response(status_code=499)
         except Exception as exc:
+            _IMG_FAIL_UNTIL[str(path)] = time.monotonic() + 15.0
+            if len(_IMG_FAIL_UNTIL) > 2000:
+                now = time.monotonic()
+                for k in [k for k, until in _IMG_FAIL_UNTIL.items() if until <= now]:
+                    _IMG_FAIL_UNTIL.pop(k, None)
             raise HTTPException(502, f"图片拉取失败：{exc}")
-    return FileResponse(path, media_type=f"image/{'jpeg' if ext == 'jpg' else ext}")
+        _IMG_FAIL_UNTIL.pop(str(path), None)
+    return FileResponse(path, media_type=f"image/{'jpeg' if ext == 'jpg' else ext}",
+                        headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 
 @app.get("/api/version")
