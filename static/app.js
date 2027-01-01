@@ -3430,6 +3430,9 @@ function playLocal(x, opts) {
     try { view.scrollTop = yy; } catch (e) {}
   };
   const closeSolo = async () => {
+    // v516：原生窗口全屏不随 #stage 移除而自动退出，离开播放器前先显式归还。
+    try { st.exitFs(); } catch (e) {}
+    document.body.classList.remove('fs-lock');
     const f = state.soloFrom || null;
     state.soloFrom = null;
     if (f && f.dlPage === 'tagcoll') {
@@ -8416,6 +8419,59 @@ function stageFsWantedNow() {
   return !!s && (s.classList.contains('fs') || s.classList.contains('pseudofs'));
 }
 
+// v516：内嵌窗口里播放器全屏统一走「原生窗口全屏 + CSS 铺满」。
+// 换集时 playLocal/openVideo 会整块替换 view.innerHTML，旧 #stage 一移除，
+// 浏览器就把 DOM 全屏退出、窗口先还原；自动连播又没有新的用户激活，
+// 对新 stage 再 requestFullscreen 会被拒，只剩 CSS 铺满，看起来就是“缩小并退出全屏”。
+// 原生窗口全屏不挂在 #stage 上，换集后仍在；新 stage 只需补回 pseudofs。
+let stageNativeFsHeld = false;
+let stageNativeFsOwned = false;
+let stageNativeFsQueue = Promise.resolve();
+function stageNativeFsApi() {
+  const p = window.pywebview;
+  return (p && p.api && typeof p.api.set_fullscreen === 'function') ? p.api : null;
+}
+function stageNativeFsCall(api, on) {
+  // 连续切集 / 很快退出时串行化，避免较早一次异步调用把后来的状态拨反
+  stageNativeFsQueue = stageNativeFsQueue.catch(() => {}).then(() => api.set_fullscreen(!!on)).catch(() => false);
+  return stageNativeFsQueue;
+}
+function stageNativeFsAcquire() {
+  const api = stageNativeFsApi();
+  if (!api) return false;
+  if (stageNativeFsHeld) return true;
+  stageNativeFsHeld = true;
+  // 整页全屏本来就由同一个原生窗口提供：播放器沿用，不抢走它的所有权
+  if (pageFsOn) { stageNativeFsOwned = false; return true; }
+  stageNativeFsOwned = true;
+  stageNativeFsCall(api, true).then(v => {
+    if (v === false && stageNativeFsHeld && stageNativeFsOwned) stageNativeFsOwned = false;
+  });
+  return true;
+}
+function stageNativeFsRelease() {
+  if (!stageNativeFsHeld) return;
+  const owned = stageNativeFsOwned;
+  stageNativeFsHeld = false;
+  stageNativeFsOwned = false;
+  if (!owned) return;
+  const api = stageNativeFsApi();
+  if (api) stageNativeFsCall(api, false);
+}
+// 在线视频异步换集失败、或其它路径直接换页时，没有新 stage 也要释放原生全屏和页面锁。
+// 本地连播是同步把新 stage 写进 view，MutationObserver 回调时已经能看到新 stage，不会误释放。
+(function watchStageNativeFs() {
+  if (!window.MutationObserver) return;
+  const box = document.getElementById('view');
+  if (!box) return;
+  new MutationObserver(() => {
+    if (document.getElementById('stage')) return;
+    if (!stageNativeFsHeld && !document.body.classList.contains('fs-lock')) return;
+    stageNativeFsRelease();
+    document.body.classList.remove('fs-lock');
+  }).observe(box, { childList: true });
+})();
+
 async function openVideo(code, opts) {
   opts = opts || {};
   const keepFs = stageFsWantedNow();
@@ -9648,6 +9704,13 @@ function bindStage(v, opts) {
       if (!dv.src && !stageHls && sources.length) return play();
       if (dv.paused) dv.play().catch(() => {});
     };
+    // 内嵌窗口：原生窗口全屏跨换集保留，CSS pseudofs 负责只显示播放器画面。
+    if (stageNativeFsApi()) {
+      pseudoFs(true);
+      stageNativeFsAcquire();
+      kick();
+      return;
+    }
     const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
     if (!req) { pseudoFs(true); kick(); return; }
     let p;
@@ -9690,6 +9753,7 @@ function bindStage(v, opts) {
   const exitFs = () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     pseudoFs(false);
+    stageNativeFsRelease();
   };
   // 原生 dblclick 全屏已移除：全屏改由画面三击触发（见上面的连击计数）。
   const fsExitBtn = document.getElementById('fsExit');
@@ -10583,6 +10647,7 @@ window.__sysBack = function () {
       if (fsStage) {
         fsStage.classList.remove('fs', 'pseudofs', 'tools-on');
         document.body.classList.remove('fs-lock');
+        stageNativeFsRelease();
       }
       return true;
     }
@@ -11148,6 +11213,13 @@ function paintPageFs() {
   b.title = on ? '退出整页全屏（F11）' : '整页全屏（F11）';
 }
 function togglePageFs() {
+  // 播放器全屏优先：内嵌窗口里原生全屏由播放器持有，F11 也先退出播放器全屏，
+  // 不要让整页开关把窗口还原而留下一个仍是 CSS 铺满的播放器。
+  const fsStage = document.querySelector('.stage.fs, .stage.pseudofs');
+  if (fsStage) {
+    const b = document.getElementById('pcFs');
+    if (b) { b.click(); return; }
+  }
   const api = pageFsNative();
   if (api) {
     const wasOn = pageFsOn;

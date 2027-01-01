@@ -1208,7 +1208,7 @@ html[data-theme="light"] .pl-grip:hover { background:#00000014; }
   min-height:0; padding-bottom:12px; }
 .watch-solo > .watch-main { grid-column:1; grid-row:1; min-width:0; display:flex; justify-content:center; }
 /* 播放器最多占视口高约 2/3，剩下的高度留给下面的清单；超出就上下留黑边（video 是 contain） */
-.watch-solo > .watch-main .stage:not(.pl-fit) { max-height:calc(var(--vh, 100vh) * 0.56);
+.watch-solo > .watch-main .stage:not(.pl-fit):not(.fs):not(.pseudofs) { max-height:calc(var(--vh, 100vh) * 0.56);
   max-width:100%; }
 /* 按视频真实比例自适应：同时按视口高度夹住宽度，竖屏 / 高比例片子也不会把播放器撑出窗口 */
 .stage.auto-ar:not(.fs):not(.pseudofs) {
@@ -1828,7 +1828,9 @@ body.fs-lock { overflow:hidden; }
 
 .stage.pseudofs { position:fixed; inset:0; z-index:60; }
 /* 全屏时拖动留下的内联 height / aspect-ratio 必须让回去，不然只占一小块 */
-.stage.fs, .stage.pseudofs { height:100% !important; aspect-ratio:auto !important; }
+/* v516：播放页给清单预留高度的 max-height 不能限制全屏舞台；内嵌窗口的原生全屏靠
+   pseudofs 铺满整个网页视口，这里必须显式放开，否则下面仍会露出清单和背景。 */
+.stage.fs, .stage.pseudofs { height:100% !important; max-height:none !important; aspect-ratio:auto !important; }
 
 .stage.fs video, .stage.pseudofs video { object-fit:contain; }
 
