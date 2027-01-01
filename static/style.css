@@ -2093,7 +2093,8 @@ html[data-theme="light"] .dl-ctx-i.danger:hover { background:#ff00001a; }
 
 /* 网页视频卡片的右键菜单（首页 / 搜索 / 收藏 / 历史 / 订阅 / 清单） */
 
-.card-ctx { min-width: 196px; max-width: 300px; }
+.card-ctx { min-width: 196px; max-width: 300px; max-height: calc(100vh - 12px); overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; }
 
 .ctx-head { padding: 6px 9px 7px; margin: -1px -1px 4px; border-bottom: 1px solid #ffffff14;
 
@@ -2196,6 +2197,10 @@ html[data-theme="light"] .dl-ctx-i.on { color: #0f7a68; }
 .actions .primary { background:var(--accent); color:#fff; }
 
 .actions button.on { background:var(--accent); color:#fff; }
+
+/* 浅色主题：普通操作按钮改成浅底深字；粉红主按钮和已选状态保持白字。 */
+html[data-theme="light"] .actions button:not(.primary):not(.on) { background:#ececf1; color:#22222a; }
+html[data-theme="light"] .actions button:not(.primary):not(.on):hover { background:#e0e0e8; }
 
 .description { color:#b8babc; line-height:1.7; font-size:calc(13px * var(--ui-fs, 1)); white-space:pre-wrap; }
 

@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v520"
+APP_VER = "v521"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -3677,7 +3677,8 @@ def _local_playlist_cards(only_synced: bool = False) -> list[dict[str, Any]]:
         codes = p.get("items") or []
         out.append({"id": str(p.get("id")), "title": p.get("title") or "清单",
                     "cover": (_card_for(codes[0] if codes else "").get("cover") or ""),
-                    "count": len(codes), "stat": f"{len(codes)} 部影片"})
+                    "count": len(codes), "stat": f"{len(codes)} 部影片",
+                    "local": True, "tag_coll_id": str(p.get("tag_coll_id") or "")})
     return out
 
 
@@ -4134,6 +4135,28 @@ async def save_to_list(code: str, list_id: str = Query("save"), checked: bool = 
         for p in _loc()["playlists"]:
             if str(p.get("id")) != str(list_id):
                 continue
+            cid = str(p.get("tag_coll_id") or "")
+            coll = next((c for c in _tag_colls() if str(c.get("id")) == cid), None) if cid else None
+            if coll is not None:
+                # 标签联动清单也能单独增删影片：只改「这一个清单」的覆盖项，
+                # 不改视频标签、不改合集本身，更不碰下载库和文件。
+                excluded = [str(x) for x in (p.get("excluded_codes") or []) if str(x) and str(x) != code]
+                extras = [str(x) for x in (p.get("extra_codes") or []) if str(x) and str(x) != code]
+                if checked:
+                    extras.insert(0, code)
+                else:
+                    excluded.append(code)
+                p["extra_codes"] = extras
+                p["excluded_codes"] = excluded
+                _tag_coll_playlist_sync(coll, create=False)
+                if not checked:
+                    p["items"] = [c for c in (p.get("items") or []) if str(c) != code]
+                elif code not in (p.get("items") or []):
+                    p.setdefault("items", []).insert(0, code)
+                p["at"] = time.time()
+                save_state()
+                return {"ok": True, "code": code, "list": list_id, "checked": checked,
+                        "local": True, "raw_head": "(本机清单)"}
             items = [str(c) for c in p.get("items") or []]
             items = [c for c in items if c != code]
             if checked:
@@ -4228,6 +4251,82 @@ async def playlist_rename(list_id: str, body: dict[str, Any]):
         hit["at"] = time.time()
         save_state()
     return {"ok": ok, "id": lid, "title": title, "local": False, "raw_head": (text or "")[:200]}
+
+
+@app.post("/api/playlist/{list_id}/remove-item")
+async def playlist_remove_item(list_id: str, body: dict[str, Any]):
+    """把一部影片移出这个清单：只改清单成员，不删下载记录、本地文件、标签或合集。"""
+    lid = str(list_id or "").strip()
+    code = str(body.get("code") or "").strip()
+    if not lid:
+        raise HTTPException(400, "缺少清单 id")
+    if not code:
+        raise HTTPException(400, "缺少影片 id")
+    loc = _loc()
+    hit = next((p for p in (loc.get("playlists") or []) if str(p.get("id")) == lid), None)
+    if hit is None:
+        if _on_mirror() or not _state["cookies"]:
+            raise HTTPException(404, "本机没有这个清单")
+        # 非镜像的站点账号清单仍走原来的站点 save=false，不动任何本地文件。
+        return await save_to_list(code, list_id=lid, checked=False)
+    title = str(hit.get("title") or "清单")
+    was_member = any(str(c) == code for c in (hit.get("items") or []))
+    cid = str(hit.get("tag_coll_id") or "")
+    coll = next((c for c in _tag_colls() if str(c.get("id")) == cid), None) if cid else None
+    if coll is not None:
+        excluded = [str(x) for x in (hit.get("excluded_codes") or []) if str(x)]
+        if code not in excluded:
+            excluded.append(code)
+        hit["excluded_codes"] = excluded
+        hit["extra_codes"] = [str(x) for x in (hit.get("extra_codes") or [])
+                              if str(x) and str(x) != code]
+        _tag_coll_playlist_sync(coll, create=False)
+    old = [str(c) for c in (hit.get("items") or [])]
+    new = [c for c in old if c != code]
+    if new != old:
+        hit["items"] = new
+    hit["at"] = time.time()
+    save_state()
+    return {"ok": True, "id": lid, "title": title, "code": code, "removed": was_member,
+            "count": len(hit.get("items") or []), "local": True, "files_kept": True}
+
+
+@app.post("/api/playlist/{list_id}/delete")
+async def playlist_delete(list_id: str):
+    """删清单本身。里面的影片、下载记录和磁盘文件一律保留。
+
+    标签联动清单只解除与标签合集的绑定并删除清单；原标签合集仍留在合集页。
+    """
+    lid = str(list_id or "").strip()
+    if not lid:
+        raise HTTPException(400, "缺少清单 id")
+    if lid == "save":
+        raise HTTPException(400, "「稍后观看」不是可删除的自建清单")
+    loc = _loc()
+    pls = loc.get("playlists") or []
+    hit = next((p for p in pls if str(p.get("id")) == lid), None)
+    if hit is None:
+        if _on_mirror():
+            raise HTTPException(404, "本机没有这个清单")
+        if not _state["cookies"]:
+            raise HTTPException(400, "站点账号里的清单需要在原站点删除")
+        # 远端站点没有可靠的删除接口，绝不拿改名/编辑接口假装删除。
+        raise HTTPException(400, "站点账号里的清单请在原站点删除；本机清单可直接删")
+    title = str(hit.get("title") or "清单")
+    cid = str(hit.get("tag_coll_id") or "")
+    if cid:
+        data = _tag_colls()
+        changed = False
+        for c in data:
+            if str(c.get("id")) == cid and str(c.get("playlist_id") or "") == lid:
+                c.pop("playlist_id", None)
+                changed = True
+        if changed:
+            _save_tag_colls(data)
+    loc["playlists"] = [p for p in pls if str(p.get("id")) != lid]
+    save_state()
+    return {"ok": True, "id": lid, "title": title, "local": True, "files_kept": True,
+            "tag_collection_kept": bool(cid)}
 
 
 @app.post("/api/create-playlist")
@@ -10297,13 +10396,13 @@ def _tag_coll_playlist_sync(coll: dict[str, Any], ctx: Optional[dict[str, Any]] 
     if title is not None and str(title).strip():
         hit["title"] = str(title).strip()[:80]
     items = _tag_coll_items(coll, ctx)
-    codes: list[str] = []
     lib = loc.setdefault("lib", {})
+    base_codes: list[str] = []
     for it in items:
         code = str(it.get("code") or "").strip()
-        if not code or code in codes:
+        if not code or code in base_codes:
             continue
-        codes.append(code)
+        base_codes.append(code)
         snap = lib.get(code)
         if not isinstance(snap, dict):
             snap = {}
@@ -10314,6 +10413,13 @@ def _tag_coll_playlist_sync(coll: dict[str, Any], ctx: Optional[dict[str, Any]] 
                 snap[dst] = val
         if not snap.get("at"):
             snap["at"] = time.time()
+    # 每个清单自己的移除 / 加回记录优先于标签规则，互不影响别的清单和合集。
+    excluded = {str(x) for x in (hit.get("excluded_codes") or []) if str(x)}
+    extras = [str(x) for x in (hit.get("extra_codes") or []) if str(x)]
+    codes: list[str] = []
+    for code in extras + base_codes:
+        if code and code not in excluded and code not in codes:
+            codes.append(code)
     if hit.get("items") != codes:
         hit["items"] = codes
     if created or "sync_at" not in hit:

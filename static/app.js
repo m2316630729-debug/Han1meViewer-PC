@@ -2308,7 +2308,7 @@ async function showSaves(page = 1) {
 }
 
 function playlistCardHtml(p) {
-  return `<article class="card pl-card" data-list="${esc(p.id)}">
+  return `<article class="card pl-card" data-list="${esc(p.id)}" data-local="${p.local ? '1' : '0'}" data-linked="${p.tag_coll_id ? '1' : '0'}">
     <div class="thumb">
       ${p.cover ? `<img loading="lazy" src="${esc(imgSrc(p.cover))}" alt="${esc(p.title)}" />` : ''}
       <span class="duration">${esc(p.count ? p.count + ' 部' : '')}</span>
@@ -2388,7 +2388,7 @@ let _plsCache = { page: 0, d: null };      // 切方块/列表时不重新拉一
 
 // 列表排法：一行一个清单，左边封面，中间名字 + 部数，右边那支 ✎ 改名
 function playlistRowHtml(p) {
-  return `<div class="pl-row pls-row" data-list="${esc(p.id)}">
+  return `<div class="pl-row pls-row" data-list="${esc(p.id)}" data-local="${p.local ? '1' : '0'}" data-linked="${p.tag_coll_id ? '1' : '0'}">
       <div class="pl-row-thumb">
         ${p.cover ? `<img loading="lazy" src="${esc(imgSrc(p.cover))}" alt="" />` : `<span class="pl-row-ph">📚</span>`}
         ${p.count ? `<span class="duration">${esc(p.count + ' 部')}</span>` : ''}
@@ -2670,8 +2670,8 @@ function plCardHtml(item) {
   return html.slice(0, at) + plActsHtml(item) + html.slice(at);
 }
 
-function plListHtml(items) {
-  return `<div class="pl-rows">${items.map(x => `<div class="pl-row" data-code="${esc(x.code)}">
+function plListHtml(items, listId = '') {
+  return `<div class="pl-rows"${listId ? ` data-pl-open="${esc(listId)}"` : ''}>${items.map(x => `<div class="pl-row" data-code="${esc(x.code)}">
       <div class="pl-row-thumb">
         ${x.cover ? `<img loading="lazy" src="${esc(imgSrc(x.cover))}" alt="" />` : `<span class="pl-row-ph">🎬</span>`}
         ${x.duration ? `<span class="duration">${esc(x.duration)}</span>` : ''}
@@ -2685,6 +2685,30 @@ function plListHtml(items) {
 }
 
 let _plCache = { id: '', d: null };        // 切方块/列表时不重新拉一遍接口
+
+// 清单内页右键「从此清单移除」：只减成员，不碰下载记录和本地文件。
+// 更新缓存后原地重画并保持滚动位置；正在播放队列的旧闭包也随之作废。
+async function removeFromOpenList(listId, code, listName) {
+  try {
+    const d = await api(`/api/playlist/${encodeURIComponent(listId)}/remove-item`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: String(code) }),
+    });
+    if (!d || !d.ok) throw new Error((d && d.detail) || '服务端没有确认');
+    if (_plCache && String(_plCache.id) === String(listId) && _plCache.d) {
+      _plCache.d.items = (_plCache.d.items || []).filter(x => String(x.code) !== String(code));
+    } else {
+      _plCache = { id: '', d: null };
+    }
+    _plsCache = { page: 0, d: null };
+    const st = view.scrollTop;
+    await openPlaylist(listId, true);
+    view.scrollTop = st;
+    toast(`已从「${listName || '这个清单'}」移出，本地文件还在`, 3600);
+  } catch (e) {
+    toast('移出失败：' + apiErr(e), 5000);
+  }
+}
 
 // v508：合集点开后的内部排序（标签合集详情、播放清单详情共用同一套选项）。
 const COLLECTION_SORTS = [
@@ -2793,15 +2817,15 @@ async function openPlaylist(listId, keepView) {
   const nLocal = items.filter(x => plLocalOf(x.code, x.title).has).length;
   view.innerHTML = `<h1><span id="plTitle">${esc(d.title || '清单 ' + listId)}</span>`
     + ` <button class="dl-pen pl-title-pen" id="plRename" title="给这个清单改名">✎</button>`
-    + ` <button class="mini pl-share-btn" id="plShareOne" title="把这一个清单（连同封面）导成一份 json 发给别人">📤 分享</button>`
+    + ` <button class="mini pl-share-btn" id="plShareOne" data-share-list="${esc(listId)}" title="把这一个清单（连同封面）导成一份 json 发给别人">📤 分享</button>`
     + ` <small style="font-size:12px;color:var(--muted)">${rawItems.length} 部影片</small></h1>`
-    + `<div class="actions"><button id="playAll" class="primary">▶ 从第一集播放</button><button id="backList">← 返回清单列表</button>`
+    + `<div class="actions"><button id="playAll" class="primary" data-pl-play="${esc(listId)}">▶ 从第一集播放</button><button id="backList">← 返回清单列表</button>`
     + `<span class="pl-locsum">${nLocal ? `本机已有 ${nLocal} 部` : '本机一部都没有'}</span>`
     + `<div class="dl-viewsw pl-viewsw">
         <button id="plViewTiles" class="${tiles ? 'on' : ''}" title="这部清单里的片子一张封面一个">▦ 方块</button>
         <button id="plViewList" class="${!tiles ? 'on' : ''}" title="这部清单里的片子一行一个，带更多文字">≡ 列表</button>
       </div>${collectionSortControlHtml('plInner', plSort, plSortOpts)}</div>`
-    + (items.length ? (tiles ? `<div class="grid">${items.map(plCardHtml).join('')}</div>` : plListHtml(items))
+    + (items.length ? (tiles ? `<div class="grid" data-pl-open="${esc(listId)}">${items.map(plCardHtml).join('')}</div>` : plListHtml(items, listId))
       : `<div class="empty">这部清单里还没有片子</div>`);
 
   // 卡片有自己的点击（进详情），列表行也得能点
@@ -3856,7 +3880,7 @@ function closeCardCtx() {
   cardCtxInfo = null;
   document.removeEventListener('mousedown', cardCtxOutside, true);
   document.removeEventListener('keydown', cardCtxKey, true);
-  document.removeEventListener('scroll', closeCardCtx, true);
+  document.removeEventListener('scroll', cardCtxScroll, true);
   window.removeEventListener('blur', closeCardCtx);
   window.removeEventListener('resize', closeCardCtx);
 }
@@ -3864,6 +3888,13 @@ function closeCardCtx() {
 function cardCtxOutside(ev) {
   if (cardCtxSubEl && cardCtxSubEl.contains(ev.target)) return;
   if (cardCtxEl && !cardCtxEl.contains(ev.target)) closeCardCtx();
+}
+
+// 菜单本身太高时允许在菜单里滚动；只有背后的页面滚动才收起菜单。
+function cardCtxScroll(ev) {
+  if (cardCtxEl && cardCtxEl.contains(ev.target)) return;
+  if (cardCtxSubEl && cardCtxSubEl.contains(ev.target)) return;
+  closeCardCtx();
 }
 
 function cardCtxKey(ev) {
@@ -4054,6 +4085,12 @@ function cardCtxHtml(st) {
   const hasLocal = lib.done.size > 0;
   const rows = [
     cardCtxRow('play', '▶ 播放', { tip: '打开详情页（同左键点一下）' }),
+  ];
+  if (st.listId) {
+    rows.push(cardCtxRow('list-remove', '🗑 从此清单移除（不删文件）',
+      { tip: '只从当前这个清单里移出，本地文件、下载记录和标签都不动', cls: 'danger' }));
+  }
+  rows.push(
     '<div class="ctx-sep"></div>',
     cardCtxRow('save', '＋ 稍后观看', { tip: '存进本机的「稍后观看」；再点一下移出' }),
     cardCtxRow('fav', st.fav ? '★ 已收藏' : '☆ 收藏',
@@ -4063,7 +4100,7 @@ function cardCtxHtml(st) {
     cardCtxRow('lists', '📚 加入清单 ›', { tip: '鼠标放上去就展开清单；点一下也可以' }),
     '<div class="ctx-sep"></div>',
     cardCtxRow('download', '⬇ 下载（选画质） ›', { tip: '鼠标放上去选画质；最高一档排最前' }),
-  ];
+  );
   if (hasLocal) {
     rows.push(cardCtxRow('local', `▶ 本地播放 ${esc([...lib.done].filter(Boolean).map(k => String(k).toUpperCase())[0] || '')}`
       .trim(), { tip: '本机已经有这个文件，跳到下载页看这一条' }));
@@ -4074,13 +4111,16 @@ function cardCtxHtml(st) {
   return rows.join('');
 }
 
-function showCardCtx(code, title, ev) {
+function showCardCtx(code, title, ev, listId = '') {
   closeDlCtx();
   closeCardCtx();
   // 收藏是本机 records.json 里的 set，/api/actions 不管这一项；
   // 但卡片上那颗星自己知道（data-fav + on），直接读它。
   const star = [...view.querySelectorAll('[data-fav]')].find(b => b.dataset.fav === String(code));
-  cardCtxInfo = { code: String(code), title: title || '', fav: !!(star && star.classList.contains('on')) };
+  const listEl = listId ? document.getElementById('plTitle') : null;
+  cardCtxInfo = { code: String(code), title: title || '', listId: String(listId || ''),
+    listTitle: listEl ? listEl.textContent.trim() : '',
+    fav: !!(star && star.classList.contains('on')) };
   const box = document.createElement('div');
   box.className = 'dl-ctx card-ctx';
   box.id = 'cardCtxBox';
@@ -4092,7 +4132,7 @@ function showCardCtx(code, title, ev) {
   wireCardCtx();
   document.addEventListener('mousedown', cardCtxOutside, true);
   document.addEventListener('keydown', cardCtxKey, true);
-  document.addEventListener('scroll', closeCardCtx, true);
+  document.addEventListener('scroll', cardCtxScroll, true);
   window.addEventListener('blur', closeCardCtx);
   window.addEventListener('resize', closeCardCtx);
   // 状态（稍后观看 / 赞踩 / 收藏 / 本机有没有文件）异步补齐
@@ -4197,6 +4237,14 @@ async function cardCtxAct(act, btn) {
   const info = cardCtxInfo;
   if (!info) return;
   const code = info.code;
+  if (act === 'list-remove') {
+    const lid = info.listId;
+    const listName = info.listTitle;
+    closeCardCtx();
+    if (!lid) { toast('没有认出当前清单，请重进清单后再试', 3600); return; }
+    await removeFromOpenList(lid, code, listName);
+    return;
+  }
   if (act === 'lists') { openCardCtxSub('lists'); return; }
   if (act === 'download') { openCardCtxSub('download'); return; }
   if (act === 'play') { closeCardCtx(); openVideo(code); return; }
@@ -4277,7 +4325,9 @@ document.addEventListener('contextmenu', ev => {
   ev.preventDefault();
   ev.stopPropagation();
   const titleEl = hit.querySelector('.card-title, .pl-row-title');
-  showCardCtx(code, titleEl ? titleEl.textContent.trim() : (hit.dataset.title || ''), ev);
+  const inList = hit.closest('[data-pl-open]');
+  showCardCtx(code, titleEl ? titleEl.textContent.trim() : (hit.dataset.title || ''), ev,
+    inList ? inList.dataset.plOpen : '');
 }, true);
 
 // 播放清单方块/行右键：同样用深色菜单，不弹浏览器的存图菜单
@@ -4290,11 +4340,14 @@ function showListCtx(pl, ev) {
     ['share', '📤 分享导出'],
     ['copy', '🔗 复制清单名'],
   ];
+  const localList = pl.dataset.local === '1';
+  if (localList) rows.push(['delete', '🗑 删除清单（不删文件）', 'danger']);
   const box = document.createElement('div');
   box.className = 'dl-ctx card-ctx';
   box.setAttribute('role', 'menu');
-  box.innerHTML = `<div class="ctx-head">${esc(name)}</div>` + rows.map(([act, text]) =>
-    `<button class="dl-ctx-i" data-act="${act}" role="menuitem">${esc(text)}</button>`
+  box.innerHTML = `<div class="ctx-head">${esc(name)}</div>` + rows.map(([act, text, cls]) =>
+    (act === 'delete' ? '<div class="ctx-sep"></div>' : '')
+    + `<button class="dl-ctx-i${cls ? ' ' + cls : ''}" data-act="${act}" role="menuitem">${esc(text)}</button>`
   ).join('');
   document.body.appendChild(box);
   dlCtxEl = box;
@@ -4311,6 +4364,32 @@ function showListCtx(pl, ev) {
       closeDlCtx();
       if (act === 'copy') {
         (navigator.clipboard ? navigator.clipboard.writeText(name) : Promise.resolve()).then(() => toast('已复制：' + name)).catch(() => {});
+        return;
+      }
+      if (act === 'delete') {
+        if (pl.dataset.local !== '1') return;
+        const lid = String(pl.dataset.list || '');
+        askConfirm({
+          title: `删除清单「${name}」？`,
+          body: '只删除这个清单本身，不会删除里面的影片、下载记录或任何本地文件。',
+          okText: '删除清单', cancelText: '先留着', danger: true,
+        }).then(async ok => {
+          if (!ok) return;
+          try {
+            const d = await api(`/api/playlist/${encodeURIComponent(lid)}/delete`, { method: 'POST' });
+            if (!d || !d.ok) throw new Error((d && d.detail) || '服务端没有确认');
+            try {
+              const mine = JSON.parse(localStorage.getItem('myPls_v1') || '[]');
+              if (Array.isArray(mine)) {
+                localStorage.setItem('myPls_v1', JSON.stringify(mine.filter(x => String(x.id) !== lid)));
+              }
+            } catch (e) {}
+            _plsCache = { page: 0, d: null };
+            _plCache = { id: '', d: null };
+            await showPlaylists(1, true);
+            toast(`已删除清单「${name}」，里面的影片和本地文件都还在`, 5200);
+          } catch (err) { toast('删除失败：' + apiErr(err), 5000); }
+        });
         return;
       }
       const b = pl.querySelector(act === 'rename' ? '[data-ren-list]' : act === 'share' ? '[data-share-list]' : '[data-pl-title]');
