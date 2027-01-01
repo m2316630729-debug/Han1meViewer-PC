@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v516"
+APP_VER = "v517"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -12114,8 +12114,9 @@ def _edge_win_watch() -> None:
 class _WinApi:
     """暴露给页面的窗口级 API。
 
-    整页全屏和播放器全屏都让外壳窗口自己进全屏：
-    前端调 window.pywebview.api.toggle_fullscreen() / set_fullscreen()。
+    整页全屏（F11）让外壳窗口自己进全屏：
+    前端调 window.pywebview.api.toggle_fullscreen()。
+    播放器全屏只在应用窗口内用 CSS 铺满，不调用这里的窗口全屏。
     """
 
     def __init__(self) -> None:
@@ -12132,17 +12133,6 @@ class _WinApi:
             return self._on
         self._on = not self._on
         return self._on
-
-    def set_fullscreen(self, on: bool = True) -> bool:
-        """v516：按目标状态设置窗口全屏，重复调用不会把状态拨反。
-
-        播放器自动连播时会重建 <video>；窗口级全屏不挂在 DOM 节点上，
-        新一集只补 CSS 铺满即可继续留在系统全屏里，退出时再调用这里还原。
-        """
-        on = bool(on)
-        if on == self._on:
-            return self._on
-        return self.toggle_fullscreen()
 
     def is_fullscreen(self) -> bool:
         return self._on

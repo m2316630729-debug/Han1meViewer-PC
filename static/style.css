@@ -1894,6 +1894,11 @@ body.fs-lock { overflow:hidden; }
 .stage.paused:not(.ui) .stage-tools { opacity:0; visibility:hidden; pointer-events:none; }
 .stage.ui .pc { opacity:1; pointer-events:auto; }
 
+/* v517：全屏时右上角的关闭叉不再常驻，跟着控制条/进度条一起显隐。
+   控制条收下去时画面只剩视频；移鼠标或点画面唤出控制条后，关闭叉才出现。 */
+.stage.fs:not(.ui) .stage-close,
+.stage.pseudofs:not(.ui) .stage-close { opacity:0; visibility:hidden; pointer-events:none; }
+
 .pc svg { width:1.32em; height:1.32em; }
 
 .pc-prog { position:relative; height:1.7em; display:flex; align-items:center; cursor:pointer; }
