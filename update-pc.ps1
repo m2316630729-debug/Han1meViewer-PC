@@ -191,6 +191,18 @@ function Restore-Backup {
   }
 }
 
+# v524：static 关键文件缺失时绝不能继续启动（更新包漏带图标会把旧图标也删掉）。
+# 这里放在语法自检之前，并沿用同一份备份做整目录回滚。
+$requiredStatic = @('index.html', 'app.js', 'style.css', 'hls.min.js', '_lk_sites.js', 'icon-h.ico', 'favicon.ico', 'icon-h-256.png', 'icon-256.png', 'avatar.png', 'bg-default.jpg')
+$missingStatic = @($requiredStatic | Where-Object { -not (Test-Path -LiteralPath (Join-Path (Join-Path $root 'static') $_) -PathType Leaf) })
+if ($missingStatic.Count -gt 0) {
+  Say ('更新包缺少静态文件：' + ($missingStatic -join ', ') + '，已退回备份，程序还是旧版。')
+  Restore-Backup
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+Say '静态资源自检通过'
+
 $py = Join-Path $root 'runtime\python\python.exe'
 if (Test-Path -LiteralPath $py) {
   $probe = Join-Path $tmp '_syntax_probe.py'
