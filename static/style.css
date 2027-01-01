@@ -2046,6 +2046,10 @@ html[data-theme="light"] .pc-b.pc-tb:hover { background:#00000014; }
 .pc-b.pc-fitb:hover { opacity:1; }
 .pc-b.pc-fitb.on { color:var(--accent); opacity:1; }
 .pc-gear { background:var(--accent); border-radius:.45em; width:2.1em; height:1.9em; }
+.pc-gear svg { display:block; width:1.34em; height:1.34em; }
+/* v519：给齿轮单独留出足够内边距，避免继承普通图标按钮的窄内边距挤压大图标。
+   用三类的选择器压过后面窄容器里的 `.pc .pc-b`，所有宽度都生效。 */
+.pc .pc-b.pc-gear { padding:.22em; }
 
 .pc-gear:hover { background:var(--accent-soft); }
 
@@ -3168,11 +3172,15 @@ html[data-theme="light"] .zoombtn.zoominput { background: #fff; border-color: #b
 
 #dimVeil {
 
-  position: fixed; inset: 0; z-index: 9000; pointer-events: none;
+  /* v520：背景暗度只作用于最底层的背景画布，不再盖在界面上；整个应用（含播放器与 UI）在其上方。 */
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
 
   opacity: 0; transition: opacity .18s ease, background-color .18s ease;
 
 }
+
+/* v520：给背景暗度层之上的整个应用留出同一层级；应用内的卡片、文字、按钮和视频不参与调暗/提亮。 */
+.app { z-index: 1; }
 
 /* 顶栏的整页全屏按钮：跟缩放按钮同一排，宽度固定免得文字切换时抖动 */
 
