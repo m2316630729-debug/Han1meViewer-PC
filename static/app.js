@@ -2331,9 +2331,11 @@ async function showSaves(page = 1) {
     return;
   }
   const totalN = d._total != null ? d._total : d.items.length;
+  const curPage = d.page || page;
   view.innerHTML = `<h1>稍后观看 ${localTag()} <small style="font-size:12px;color:var(--muted)">${d.local ? '本机' : '稍后观看'} · 共 ${totalN} 条</small></h1>`
     + fillBarHtml(d.items)
     + (d.items.length ? gridHtml(d.items) + pagerHtml(d, p => showSaves(p)) : `<div class="empty">稍后观看里还没有片子</div>`);
+  wireFillBar(d.items, () => showSaves(curPage));
   bindCards(); bindPager(p => showSaves(p));
 }
 
