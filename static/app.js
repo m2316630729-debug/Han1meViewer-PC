@@ -3096,7 +3096,10 @@ function playLocal(x, opts) {
     </div>
     <div id="soloQhost"></div>
   </div>`;
+  // v518：自动连播且原来就在全屏里，静默起播，不把进度条闪出来；
+  // 手动点下一集/上一条仍按原来的交互显示控制条。
   const st = bindStage({ title: x.title || x.name, sources: srcs }, q ? {
+    quietStart: keepFs && !!opts.autoNext,
     onPrev: () => {
       const at = q.findIndex(it => it && it.path === x.path);
       let pi = -1;
@@ -3125,12 +3128,12 @@ function playLocal(x, opts) {
       if (!next) {
         if (o && o.wrap) {                        // 循环清单：绕回第一条能放的
           const fi = q.findIndex(it => it && it.exists);
-          if (fi >= 0) { playLocal(q[fi], { queue: q, index: fi, autoplay: true }); return; }
+          if (fi >= 0) { playLocal(q[fi], { queue: q, index: fi, autoplay: true, autoNext: true }); return; }
         }
         toast('这个合集播完了，后面没有能放的了', 2800);
         return;
       }
-      playLocal(next, { queue: q, index: ni, autoplay: true });
+      playLocal(next, { queue: q, index: ni, autoplay: true, autoNext: true });
     },
   } : {});
   if (keepFs && st) st.enterFs();
@@ -8867,7 +8870,10 @@ async function openVideo(code, opts) {
       if (!panel.classList.contains('hidden')) renderSavePanel();
     };
     refreshActions();
+    // v518：自动连播且原来就在全屏里，静默起播，不把进度条闪出来；
+    // 手动点下一集/上一条仍按原来的交互显示控制条。
     stageApi = bindStage(v, {
+      quietStart: keepFs && !!opts.autoNext,
       onPrev: () => {
         if (mySeq !== viewSeq) return;   // 已经切到别的片了，这个旧 handler 作废
         const pv = plQueuePrev(v._plQueue, v.code);
@@ -8885,13 +8891,13 @@ async function openVideo(code, opts) {
         const nx = plQueueNext(v._plQueue, v.code);
         if (!nx) {
           if (o && o.wrap && v._plQueue && v._plQueue.length) {   // 循环清单：从第一集重来
-            openVideo(v._plQueue[0].code, { queue: v._plQueue, autoplay: true });
+            openVideo(v._plQueue[0].code, { queue: v._plQueue, autoplay: true, autoNext: true });
             return;
           }
           toast('这一部播完了，后面没有下一集了', 3000);
           return;
         }
-        openVideo(nx.code, { queue: v._plQueue, autoplay: true });
+        openVideo(nx.code, { queue: v._plQueue, autoplay: true, autoNext: true });
       }
     });
     if (keepFs && stageApi) stageApi.enterFs();
@@ -9661,9 +9667,12 @@ function bindStage(v, opts) {
   // 关键：requestFullscreen 必须先于 play() 调用。
   // play() 会消耗掉这次点击的「用户激活」，之后再请求全屏会被浏览器拒绝，只能退回 CSS 铺满。
   const enterFs = () => {
+    // v518：全屏只改变显示范围，不代替用户按播放。调用时正暂停/已播完就保持原样；
+    // 仅当原来在播、切换全屏的途中被浏览器暂停了，才把播放接回去。
+    const wasPlaying = !dv.paused;
     const kick = () => {
-      if (!dv.src && !stageHls && sources.length) return play();
-      if (dv.paused) dv.play().catch(() => {});
+      if (!wasPlaying || !dv.paused || !dv.src && !stageHls) return;
+      dv.play().catch(() => {});
     };
     // v517：内嵌窗口只在应用内部用 CSS 铺满，不动外壳窗口大小，也不请求桌面全屏。
     if (window.pywebview && window.pywebview.api) {
@@ -9770,6 +9779,9 @@ function bindStage(v, opts) {
   ['timeupdate', 'progress', 'durationchange', 'loadedmetadata', 'seeking', 'seeked'].forEach(t => dv.addEventListener(t, setTime));
 
   let uiTimer = null;
+  // v518：全屏自动切到下一集时，第一次 play 事件只起播，不点亮控制条。
+  // 之后用户移动鼠标、点击画面、暂停或手动播放都会回到正常的 showUI 流程。
+  let quietUiStart = !!opts.quietStart;
   let uiHold = 0;
   let uiPinned = false;   // 画面单击把控制条钉住：此时不自动隐藏，再单击画面才收
   let pauseUIHidden = false; // 暂停时被单击收起：挪鼠标 / 离开画面都不自动弹出，再单击画面才显示
@@ -9786,6 +9798,7 @@ function bindStage(v, opts) {
     stage.classList.remove('ui');
   };
   const showUI = () => {
+    quietUiStart = false;
     pauseUIHidden = false;
     stage.classList.add('ui');
     clearTimeout(uiTimer);
@@ -9798,7 +9811,13 @@ function bindStage(v, opts) {
     pcPlay.innerHTML = IC_PAUSE;
     stage.classList.add('playing');
     stage.classList.remove('paused');
-    showUI();
+    if (quietUiStart) {
+      quietUiStart = false;
+      clearTimeout(uiTimer);
+      stage.classList.remove('ui');
+    } else {
+      showUI();
+    }
   });
   dv.addEventListener('pause', () => {
     pcPlay.innerHTML = IC_PLAY;
@@ -9831,7 +9850,7 @@ function bindStage(v, opts) {
 
   const togglePlay = () => {
     if (!dv.src && !stageHls) return play();
-    if (dv.paused) dv.play().catch(() => {});
+    if (dv.paused) { quietUiStart = false; dv.play().catch(() => {}); }
     else dv.pause();
   };
   pcPlay.onclick = e => { e.stopPropagation(); togglePlay(); };
