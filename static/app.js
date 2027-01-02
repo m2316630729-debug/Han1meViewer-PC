@@ -7935,7 +7935,14 @@ async function renderDownloads(prefetched) {
           body: JSON.stringify({ url: rawUrl })
         });
         if (lkInput) lkInput.value = '';
-        toast(r && r.duplicate ? '已经下过了：' + r.title : '已排进队列：' + ((r && r.title) || rawUrl));
+        if (r && (r.count || 0) > 1) {
+          // 一页多集：明确告诉用户排进去几集、有几集已在库里跳过，别让静默去重看起来像漏下
+          const addN = r.enqueued_count != null ? r.enqueued_count : (r.enqueued ? 1 : 0);
+          const skipN = (r.skipped || []).length;
+          toast(`已排进队列 ${addN} 集` + (skipN ? `，已在库里跳过 ${skipN} 集` : ''), 4500);
+        } else {
+          toast(r && r.duplicate ? '已经下过了：' + r.title : '已排进队列：' + ((r && r.title) || rawUrl));
+        }
         renderDownloads();
       } catch (e) {
         toast('下载失败：' + (e.message || e), 5000);

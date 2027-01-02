@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v527"
+APP_VER = "v528"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -7898,7 +7898,18 @@ def _scrape_dplayer_sources(url: str) -> list[tuple[str, str, str]]:
         if u in ads:
             continue
         seen.add(u)
-        t = str(d.get("data-video_title") or "").strip()
+        # hl365 的 data-video_title 是 1001 / 2002 这类内部代号，不是片名。
+        # 真正的分集标题是播放器前面最近的那个「NO.1 xxx」小标题；取不到才退回属性。
+        t = ""
+        for _h in d.find_all_previous(["h1", "h2", "h3", "h4", "h5", "h6"]):
+            _ht = _clean_title(_h.get_text(" ", strip=True))
+            if not _ht:
+                continue
+            if re.match(r"^NO\.?\s*\d+(?:\s|$)", _ht, re.I):
+                t = _ht
+            break
+        if not t:
+            t = str(d.get("data-video_title") or "").strip()
         pic = str(v.get("pic") or "").strip()
         out.append((u, _clean_title(t), pic))
     return out
@@ -8010,16 +8021,20 @@ async def download_link(body: dict[str, Any]):
         if not _ytdlp():
             raise HTTPException(500, "加密 HLS 需要 yt-dlp.exe 解密，包里没有 tools\\yt-dlp.exe")
         referer = referer or raw
-        paths, fresh_cnt = [], 0
+        paths, fresh_cnt, skipped = [], 0, []
         for u, t, pic in srcs:
             p, fresh = _dl_enqueue(u, t or title, "", "",
                                    cover or pic, who, LINK_GENRE,
                                    mode="ytdlp", referer=referer)
             paths.append(p)
-            fresh_cnt += 1 if fresh else 0
+            if fresh:
+                fresh_cnt += 1
+            else:
+                skipped.append(t or title)
         return {"ok": True, "path": str(paths[0]), "enqueued": fresh_cnt > 0,
                 "duplicate": fresh_cnt == 0, "title": title or srcs[0][1],
-                "count": len(paths)}
+                "count": len(paths), "enqueued_count": fresh_cnt,
+                "skipped": skipped}
     if not title:
         title = who + "-" + time.strftime("%Y%m%d-%H%M%S")
     direct = _is_direct_media(raw)
