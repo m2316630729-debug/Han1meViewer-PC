@@ -4851,7 +4851,9 @@ function dlStructSig(items) {
     const phase = s.startsWith('downloading')
       ? 'downloading' + (x.stage ? ':' + x.stage : '')
       : s;
-    return [x.path, phase, !!x.exists, phase === 'paused' ? (x.resumed ? 'r' : '') : '',
+    // 封面也算结构：下载中是空（占位块），下完换成带 v= 版本号的抽帧地址，
+    // 这一下必须整页重画，灰块才会换成真图（v526）。
+    return [x.path, phase, !!x.exists, x.cover || '', phase === 'paused' ? (x.resumed ? 'r' : '') : '',
       phase === 'failed' ? (x.error || '') : '', phase === 'queued' ? (x.queue || 0) : 0];
   }));
 }
@@ -4888,7 +4890,7 @@ async function refreshDlDyn() {
       await refreshDlQueue(d);
       return;
     }
-    renderDownloads();
+    renderDownloads(d);   // 刚拉到的最新数据直接画，别再吃一次缓存
     return;
   }
   dlSig = sig;

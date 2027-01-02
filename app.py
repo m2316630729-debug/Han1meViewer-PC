@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v525"
+APP_VER = "v526"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -8067,38 +8067,46 @@ async def downloads():
         if exists and (prog is None or prog.get("status") == "done"):
             d.pop("error", None)
             d.pop("stage", None)
-        # 坏图床的封面（加密数据）换成从本地视频抽的一帧，保证有封面
+        # 坏图床的封面（加密数据）换成从本地视频抽的一帧，保证有封面。
+        # v526：只有真正「下完了」的成品才发抽帧地址。下载中的半截文件 ffmpeg
+        # 解不出画面，只会抽到那张 582B 的统一灰占位图，还被 max-age=604800
+        # 缓存七天 —— 这就是 v525 之后新下载封面全是灰块的根因。
+        # 下载中的记录：坏图床 / 空封面先回空串走前端占位；下完之后 mtime 变了，
+        # 带 v= 版本号的抽帧地址也跟着变，浏览器自然会重新来拿真图。
         _cov = str(d.get("cover") or "")
-        if exists and _cov.startswith("/api/local-thumb?"):
-            # 文件后来被归到别的文件夹时，封面里存的还是老路径 -> 404 没封面；
-            # 这里永远按当前真实文件位置重写，挪多少次都不会丢封面。
+        if _cov.startswith("http"):
             try:
-                _q = parse_qs(urlparse(_cov).query)
-                _old = (_q.get("path") or [""])[0]
-                if _old and _old != str(p):
-                    _at = (_q.get("at") or ["8"])[0]
-                    _cov = "/api/local-thumb?path=" + quote(str(p)) + "&at=" + _at
-                    d["cover"] = _cov
-                    _cov_changed = True
+                _chost = (urlparse(_cov).hostname or "").lower()
             except Exception:
-                pass
-        if exists:
-            # 没抓到封面（链接下载源站不给图、扫描出来的文件本来就没记录、
-            # 或者记录里是空的）或者图床是坏的：都拿本地视频抽一帧顶上，
-            # 不然页面上只剩一个黄色文件夹占位块。抽帧按需进行、结果有缓存。
+                _chost = ""
+            _bad = _chost in _BAD_COVER_HOSTS or _chost in _IMG_MASQ_HOSTS
+        else:
             _bad = False
-            if _cov.startswith("http"):
+        _settled = exists and (prog is None or prog.get("status") == "done")
+        if not _settled and (_bad or not _cov):
+            # 还在下载 / 还没落盘：没有可抽帧的文件，坏图床和空封面都先回空串
+            # 走前端占位，别塞给 <img> 去撞 502 / 裂图；下完后下一轮自动换抽帧图。
+            d["cover"] = ""
+        if exists:
+            if _settled and (_cov.startswith("/api/local-thumb?") or _bad or not _cov):
+                # 下完了：统一改成「当前真实路径 + 文件版本」的抽帧地址。
+                # 旧路径 404、坏图床、空封面全在这一个口子收口；v= 取 mtime，
+                # 文件没变地址就不变（不反复落盘），下完那一刻 v 变 -> 强制刷新。
+                _at = "8"
+                if _cov.startswith("/api/local-thumb?"):
+                    try:
+                        _at = (parse_qs(urlparse(_cov).query).get("at") or ["8"])[0]
+                    except Exception:
+                        _at = "8"
+                _new = "/api/local-thumb?path=" + quote(str(p)) + "&at=" + _at
                 try:
-                    _chost = (urlparse(_cov).hostname or "").lower()
-                except Exception:
-                    _chost = ""
-                _bad = _chost in _BAD_COVER_HOSTS or _chost in _IMG_MASQ_HOSTS
-                if _bad:
-                    # 还在下载、成品尚未落盘时没有可抽帧的文件，先退回文件夹占位，
-                    # 别把坏图床地址继续塞给 <img> 去撞 502 / 裂图；下完后这里会改成抽帧图。
-                    d["cover"] = ("/api/local-thumb?path=" + quote(str(p)) + "&at=8") if exists else ""
-            elif not _cov:
-                d["cover"] = "/api/local-thumb?path=" + quote(str(p)) + "&at=8"
+                    _new += "&v=" + f"{p.stat().st_mtime_ns & 0xFFFFFFFFFFFF:x}"
+                except OSError:
+                    pass
+                if d.get("cover") != _new:
+                    # 封面已按磁盘真实位置重写，顺手落盘，重启后也不再拿旧路径去碰 404
+                    _cov_changed = True
+                    d["cover"] = _new
         # 排序用：文件最后写入时间；还没落盘（刚排队）就用开跑时间
         try:
             d["at"] = p.stat().st_mtime if exists else 0.0
@@ -11045,6 +11053,11 @@ def local_thumb(path: str = Query(...), at: float = 8.0):
     p = Path(path)
     if not p.is_file():
         raise HTTPException(404, "文件不存在")
+    # 下载中的半截文件解不出画面：抽出来只会是那张统一灰占位图，还被浏览器
+    # 缓存七天（v526 之前新下载封面全灰的根因之一）。等下完再来抽。
+    _pg = _progress.get(path)
+    if _pg and _pg.get("status") in ("queued", "downloading", "paused"):
+        raise HTTPException(404, "还在下载，等完成后再抽帧")
     try:
         mtime = int(p.stat().st_mtime)
     except OSError:
@@ -11072,6 +11085,9 @@ def local_thumb_batch(body: dict[str, Any]):
         p = Path(pp)
         if not p.is_file():
             return pp, ""
+        _pg = _progress.get(pp)
+        if _pg and _pg.get("status") in ("queued", "downloading", "paused"):
+            return pp, ""   # 下载中抽不出画面，别产灰占位图
         try:
             created = int(p.stat().st_mtime)
         except OSError:
