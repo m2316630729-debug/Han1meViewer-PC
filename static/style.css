@@ -3858,6 +3858,10 @@ html[data-theme="light"] .dlq-batch .mini.danger:hover { background: #ff00001a; 
 
 .lk-row { display: flex; gap: 10px; align-items: center; }
 
+.lk-row .lk-clear { flex: 0 0 auto; white-space: nowrap; }
+.lk-row .mini:disabled { opacity: .38; cursor: default; }
+.lk-row .mini:disabled:hover { background: transparent; }
+
 .lk-row input {
 
   flex: 1 1 auto; min-width: 0; height: calc(34px * var(--ui-fs, 1)); padding: 0 12px;

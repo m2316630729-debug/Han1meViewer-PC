@@ -7213,6 +7213,7 @@ async function renderDownloads(prefetched) {
   const lkInputBox = `<div class="lk-box" id="lkBox">
       <div class="lk-row">
         <input id="lkUrl" placeholder="粘影片链接，或 missav 番号（例 SLK-001）；B站合集先点「列出分集」" />
+        <button class="mini lk-clear" id="lkClear" title="清空输入框里的网址" aria-label="清空网址输入框" disabled>清空</button>
         <button class="mini on" id="lkGo">开始下载</button>
         <button class="mini" id="lkList" title="列出 B站 / YouTube 等站点的合集分集，再一键全部下载">📋 列出分集</button>
       </div>
@@ -7925,6 +7926,14 @@ async function renderDownloads(prefetched) {
     // 粘链接直接下（这一块是链接页独有的，其余功能两页共用）
     const lkInput = document.getElementById('lkUrl');
     const lkGoBtn = document.getElementById('lkGo');
+    const lkClearBtn = document.getElementById('lkClear');
+    // v529：空输入时禁用；有内容（包括只粘了一半的网址）点一下清空，焦点留在输入框方便接着粘下一条。
+    const syncLkClear = () => { if (lkClearBtn) lkClearBtn.disabled = !(lkInput && lkInput.value); };
+    if (lkClearBtn && lkInput) lkClearBtn.onclick = () => {
+      lkInput.value = '';
+      syncLkClear();
+      lkInput.focus();
+    };
     const fireLink = async () => {
       const rawUrl = (lkInput && lkInput.value || '').trim();
       if (!rawUrl) { toast('先粘一个链接'); if (lkInput) lkInput.focus(); return; }
@@ -7935,6 +7944,7 @@ async function renderDownloads(prefetched) {
           body: JSON.stringify({ url: rawUrl })
         });
         if (lkInput) lkInput.value = '';
+        syncLkClear();
         if (r && (r.count || 0) > 1) {
           // 一页多集：明确告诉用户排进去几集、有几集已在库里跳过，别让静默去重看起来像漏下
           const addN = r.enqueued_count != null ? r.enqueued_count : (r.enqueued ? 1 : 0);
@@ -8015,6 +8025,8 @@ async function renderDownloads(prefetched) {
     };
     if (lkInput) {
       lkInput.onkeydown = ev => { if (ev.key === 'Enter') fireLink(); };
+      lkInput.oninput = syncLkClear;
+      syncLkClear();
       if (!active && !state.lkAutoFocused) { state.lkAutoFocused = true; setTimeout(() => { const el = document.getElementById('lkUrl'); if (el) el.focus(); }, 0); }
     }
     // 底部「支持的网站」清单：默认收起，点标题就地开合，不整页重画（滚动位置不动）
