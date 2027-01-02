@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v526"
+APP_VER = "v527"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -6338,14 +6338,132 @@ async def _download_mp4(url: str, path: Path, referer: str = "", key: str = "") 
                             "status": "done", "expect": total}
 
 
+def _hls_parse_attrs(s: str) -> dict[str, str]:
+    """解析 m3u8 属性列表（KEY=VALUE,VALUE="带逗号"）。"""
+    out: dict[str, str] = {}
+    for m in re.finditer(r'([A-Za-z0-9-]+)\s*=\s*(?:"([^"]*)"|([^,]*))', s or ""):
+        out[m.group(1).upper()] = (m.group(2) if m.group(2) is not None else (m.group(3) or "")).strip()
+    return out
+
+
+def _hls_key_info(line: str) -> Optional[dict[str, Any]]:
+    """解析一行 #EXT-X-KEY。只支持不加密与 AES-128，其余明确报错。"""
+    attrs = _hls_parse_attrs(line.split(":", 1)[1] if ":" in line else "")
+    method = (attrs.get("METHOD") or "NONE").upper()
+    if method == "NONE":
+        return None
+    if method != "AES-128":
+        raise RuntimeError(f"m3u8 使用了暂不支持的加密方式 METHOD={method}")
+    iv = None
+    if attrs.get("IV"):
+        h = attrs["IV"].strip()
+        if h.lower().startswith("0x"):
+            h = h[2:]
+        try:
+            iv = int(h, 16).to_bytes(16, "big")
+        except (ValueError, OverflowError):
+            raise RuntimeError("m3u8 的 IV 格式无效")
+    return {"method": "AES-128", "uri": attrs.get("URI") or "", "iv": iv}
+
+
+def _hls_media_segments(text: str, base: str) -> list[dict[str, Any]]:
+    """按出现顺序收集分片，并记下每个分片生效的密钥/IV 和媒体序号。"""
+    segs: list[dict[str, Any]] = []
+    seq = 0
+    cur: Optional[dict[str, Any]] = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                seq = max(0, int(line.split(":", 1)[1].strip()))
+            except ValueError:
+                pass
+            continue
+        if line.startswith("#EXT-X-KEY:"):
+            cur = _hls_key_info(line)
+            continue
+        if line.startswith("#"):
+            continue
+        k = None
+        if cur is not None:
+            # 没写 IV 时按 HLS 规范用本分片的媒体序号（128 位大端）当 IV
+            k = {"uri": cur["uri"], "iv": cur["iv"] if cur["iv"] is not None else seq.to_bytes(16, "big")}
+        segs.append({"url": urljoin(base, line), "seq": seq, "key": k})
+        seq += 1
+    return segs
+
+
+def _aes128_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """AES-128-CBC 解密：优先用便携包自带的 pycryptodome，没有时退回 cryptography。"""
+    try:
+        from Crypto.Cipher import AES
+        return AES.new(key, AES.MODE_CBC, iv).decrypt(data)
+    except ImportError:
+        pass
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError:
+        raise RuntimeError("缺少 AES 解密组件（pycryptodome 或 cryptography），无法解密这个 HLS 流")
+    dec = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    return dec.update(data) + dec.finalize()
+
+
+def _hls_decrypt_segment(data: bytes, key: bytes, iv: bytes, idx: int) -> bytes:
+    """解密一个 AES-128-CBC 分片并去掉 PKCS#7 填充。失败就报错，绝不把密文当成品写盘。"""
+    if not data:
+        raise RuntimeError(f"第 {idx + 1} 个分片是空的")
+    if len(data) % 16:
+        raise RuntimeError(f"第 {idx + 1} 个分片不是 AES-128 加密数据（长度 {len(data)} 不是 16 的倍数）")
+    raw = _aes128_cbc_decrypt(data, key, iv)
+    pad = raw[-1] if raw else 0
+    if pad < 1 or pad > 16 or raw[-pad:] != bytes([pad]) * pad:
+        raise RuntimeError(f"第 {idx + 1} 个分片解密失败（密钥或 IV 不匹配）")
+    out = raw[:-pad]
+    if not out:
+        raise RuntimeError(f"第 {idx + 1} 个分片解密后为空")
+    return out
+
+
 async def _download_hls(url: str, path: Path, referer: str = "", key: str = "") -> None:
-    """m3u8 全部分片 8 路并发、按序拼接为单个 .ts（MPEG-TS 可直接拼接）。"""
+    """m3u8 全部分片 8 路并发、按序拼接为单个 .ts（MPEG-TS 可直接拼接）。
+
+    v527：支持 #EXT-X-KEY METHOD=AES-128。分片下载后先解密再去填充，最后按序拼成 TS；
+    未写明 IV 时按规范用该分片的媒体序号。密钥拉取失败 / 填充不对会直接抛错标失败，
+    不会再把一段解不开的密文当成功成品交给转封装。
+    """
     key = key or str(path)
     text = (await asyncio.to_thread(_curl_bytes, url, None, 200, referer)).decode("utf-8", "replace")
-    segs = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+    base = url.rsplit("/", 1)[0] + "/"
+    segs = _hls_media_segments(text, base)
     if not segs:
         raise RuntimeError("m3u8 中没有分片")
-    base = url.rsplit("/", 1)[0] + "/"
+    keys: dict[str, bytes] = {}
+    for seg in segs:
+        k = seg.get("key")
+        if not k:
+            continue
+        ku = urljoin(base, str(k.get("uri") or ""))
+        if not ku.startswith(("http://", "https://")):
+            raise RuntimeError("m3u8 的 AES-128 密钥地址无效")
+        k["key_url"] = ku
+        if ku in keys:
+            continue
+        last = ""
+        for attempt in range(3):
+            try:
+                kb = await asyncio.to_thread(_curl_bytes, ku, None, 60, referer)
+                if len(kb) == 16:
+                    keys[ku] = kb
+                    break
+                last = f"密钥长度 {len(kb)} 字节（应为 16）"
+            except Exception as exc:
+                last = str(exc)
+            if attempt < 2:
+                await asyncio.sleep(0.8)
+        else:
+            raise RuntimeError(f"m3u8 解密密钥获取失败：{last[:120]}")
     sem = asyncio.Semaphore(8)
     lock = asyncio.Lock()
     pending: dict[int, bytes] = {}
@@ -6353,7 +6471,7 @@ async def _download_hls(url: str, path: Path, referer: str = "", key: str = "") 
     _progress[str(path)] = {"total": len(segs), "written": 0, "status": "downloading"}
     f = path.open("wb")
 
-    async def bounded(idx: int, seg: str) -> None:
+    async def bounded(idx: int, seg: dict[str, Any]) -> None:
         nonlocal write_index
         async with sem:
             why = _stop_why(key)
@@ -6362,12 +6480,16 @@ async def _download_hls(url: str, path: Path, referer: str = "", key: str = "") 
             data = b""
             for attempt in range(3):
                 try:
-                    data = await asyncio.to_thread(_curl_bytes, urljoin(base, seg), None, 200, referer)
+                    data = await asyncio.to_thread(_curl_bytes, str(seg["url"]), None, 200, referer)
                     break
                 except Exception:
                     if attempt == 2:
                         raise
                     await asyncio.sleep(1)
+            k = seg.get("key")
+            if k:
+                data = await asyncio.to_thread(
+                    _hls_decrypt_segment, data, keys[k["key_url"]], k["iv"], idx)
         async with lock:
             pending[idx] = data
             while write_index in pending:
