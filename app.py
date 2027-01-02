@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v529"
+APP_VER = "v530"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -5024,56 +5024,98 @@ _HEAD_N = 12
 _HEAD_SIZE = 43 * 1024
 _SEG_N = 20               # 并行 curl 数：CDN 单连接 ~200KB/s，20 条才够 1080p
 _SEG_WINDOW = 32          # 同时在飞的段数上限
+_SEG_TIMEOUT = 90         # 单次 Range 尝试的上限；不够的尾巴用新连接续取
+_SEG_ATTEMPTS = 4         # 同一段最多试几次，不能把没取全的数据交给播放器
 
 
 class _SegStop(Exception):
     """播放器不要了：读线程拿它跳出循环，别把 curl 拖到 --max-time。"""
 
 
-_LEASE_IDLE = 12.0        # 消费端超过这么多秒没拿走数据，就当播放器已经不要了
+class _SegError:
+    """分段重试后仍不完整：带着原因交给消费端断开，绝不能悄悄拼进视频流。"""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
 
 
 def _seg_reader(final: str, base_args: list[str], a: int, b: int, q,
-                stop=None, live=None, lease=None) -> None:
-    """拉一段 [a, b]（闭区间），边拉边把 64KB 块塞进队列。
+                stop=None, live=None) -> None:
+    """把闭区间 [a, b] 一个字节不少地塞进队列。
 
-    一定要边拉边塞：让 curl 自己写满就往管道里灌，后面的段才不会因为
-    管道缓冲（64KB）堵住而退化成一条一条地跑 —— 那样就等于没并行。
+    浏览器缓冲够了就会暂停读取 HTTP 响应，这是正常背压，不是断线。旧版用
+    「消费端 12 秒没来取」判断断线，把已经开工的未来分片掐断，队列里只剩
+    半段；之后播到那里就会缺字节、卡住甚至报错。现在每个分片最多 2MB，
+    队列不收容量上限，浏览器停读时让在飞的段自然拉完，只有真正关闭播放器
+    （stop）才提前收手。每段数量有限，所以内存也有上限。
 
-    stop / live 是「这条流已经没人要了」的收场信号：播放器一关、一拖走，
-    浏览器就不再读，消费端一停，队列立刻堵死，剩下的 curl 会一直拉到
-    --max-time 才退（实测能挂出上百个僵尸进程）。所以这里每 0.5 秒回头看
-    一眼 stop，并把自己登记进 live，让生成器的 finally 直接把它们杀掉。
+    网络中断或 Range 只回了一半时，只续取缺掉的后半段；重试用完仍不完整
+    就回 _SegError，让 HTTP 流明确失败（由播放器重新请求），绝不跳段。
     """
     proc = None
+    need = b - a + 1
+    got = 0
+    last_err = ""
     try:
-        proc = _spawn_curl_stream(["-sS", "--max-time", "300", "-r", f"{a}-{b}"]
-                                  + base_args + [final], 300)
-        if live is not None:
-            live.append(proc)
-        rd = getattr(proc.stdout, "read1", None) or proc.stdout.read
-        while True:
+        for _attempt in range(_SEG_ATTEMPTS):
             if stop is not None and stop.is_set():
+                return
+            ra = a + got
+            proc = _spawn_curl_stream(
+                ["-fsS", "--connect-timeout", "10", "--max-time", str(_SEG_TIMEOUT),
+                 "--speed-limit", "1024", "--speed-time", "20", "-r", f"{ra}-{b}"]
+                + base_args + [final], _SEG_TIMEOUT + 15)
+            if live is not None:
+                live.append(proc)
+            rd = getattr(proc.stdout, "read1", None) or proc.stdout.read
+            try:
+                while got < need:
+                    if stop is not None and stop.is_set():
+                        raise _SegStop()
+                    chunk = rd(64 * 1024)
+                    if not chunk:
+                        break
+                    # 只收这一段范围内的字节；多出来的部分绝不能倒进下一段。
+                    take = min(len(chunk), need - got)
+                    if take:
+                        q.put(chunk[:take])
+                        got += take
+                    if take < len(chunk):
+                        break
+            finally:
+                if proc is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    if live is not None:
+                        try:
+                            live.remove(proc)
+                        except ValueError:
+                            pass
+                    proc = None
+            if got >= need:
                 break
-            if lease is not None and time.time() - lease[0] > _LEASE_IDLE:
-                break          # 没人再读这条流了
-            chunk = rd(64 * 1024)
-            if not chunk:
-                break
-            while True:
-                if stop is not None and stop.is_set():
-                    raise _SegStop()
-                if lease is not None and time.time() - lease[0] > _LEASE_IDLE:
-                    raise _SegStop()
-                try:
-                    q.put(chunk, timeout=0.5)
-                    break
-                except Exception:
-                    continue
+            last_err = f"本次只收到 {got}/{need} 字节"
+        if stop is not None and stop.is_set():
+            return
+        if got == need:
+            q.put(None)
+        else:
+            q.put(_SegError(f"分片 {a}-{b} 重试 {_SEG_ATTEMPTS} 次仍不完整（{last_err or '无数据'}）"))
     except _SegStop:
         pass
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            q.put(_SegError(f"分片 {a}-{b} 拉取异常：{type(exc).__name__}"))
+        except Exception:
+            pass
     finally:
         if proc is not None:
             try:
@@ -5089,10 +5131,6 @@ def _seg_reader(final: str, base_args: list[str], a: int, b: int, q,
                     live.remove(proc)
                 except ValueError:
                     pass
-        try:
-            q.put(None, timeout=1)
-        except Exception:
-            pass
 
 
 def _resolve_media(url: str, referer: str = "") -> tuple[str, int]:
@@ -5288,19 +5326,19 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
                 b = min(a + _SEG_SIZE - 1, stop_at)
                 spans.append((a, b))
                 a = b + 1
-            qs = [queue.Queue(maxsize=64) for _ in spans]
+            # 每段有限（最多 2MB），不收容量上限：消费端停读时让在飞的段自然存完，
+            # 不再用“12 秒没消费”把正常暂停的浏览器误判成断线。
+            qs = [queue.Queue() for _ in spans]
             ex = ThreadPoolExecutor(max_workers=_SEG_N, thread_name_prefix="seg")
             cur = 0
             stop = threading.Event()
             live: list = []
-            lease = [time.time()]     # 消费端最后一次拿走数据的时刻
 
             def launch() -> None:
                 nonlocal cur
                 while cur < len(spans) and cur < idxs[0] + _SEG_WINDOW:
                     sa, sb = spans[cur]
-                    ex.submit(_seg_reader, final, base_args, sa, sb, qs[cur],
-                              stop, live, lease)
+                    ex.submit(_seg_reader, final, base_args, sa, sb, qs[cur], stop, live)
                     cur += 1
 
             idxs = [0]
@@ -5314,7 +5352,8 @@ async def media(request: Request, url: str = Query(...), referer: str = Query(""
                         chunk = q.get()
                         if chunk is None:
                             break
-                        lease[0] = time.time()
+                        if isinstance(chunk, _SegError):
+                            raise RuntimeError(chunk.reason)
                         yield chunk
                     qs[i] = None
             except (BrokenPipeError, ConnectionResetError, OSError, GeneratorExit):
