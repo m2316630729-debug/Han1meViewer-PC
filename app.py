@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = Path(os.environ.get("HAN1ME_PC_STATIC") or (APP_DIR / "static"))
 # 版本号：更新包靠它判断新旧，/api/version 也读这里。
 # 每次发版改这一行（和 static/index.html 里的 ?v= 一起改）。
-APP_VER = "v524"
+APP_VER = "v525"
 # 数据目录默认跟着包走；HAN1ME_PC_DATA 可以把它挪到别处。
 # 开测试实例时**必须**用这个指到临时目录 —— 两个进程共用一份 data 会互相改
 # 对方的下载记录、甚至在对方正在下的时候把半截文件挪走。
@@ -511,6 +511,9 @@ _route: dict[str, bool] = {}  # host -> True = 必须直连
 # 浏览器也把图片放到另一个回环主机名（见 static/app.js 的 imgSrc），并用另一张
 # 连接去加载新页封面。旧页面的图会在切页时取消，绝不排队挡在新页面之前。
 _IMG_FAIL_UNTIL: dict[str, float] = {}
+# 有些图床会返回 HTTP 200、Content-Type 也写着 image/*，正文却是加密/混淆数据。
+# 运行中实际撞见这种响应后记下主机名，下载库改用本地视频抽帧当封面。
+_IMG_MASQ_HOSTS: set[str] = set()
 
 
 def _host(url: str) -> str:
@@ -1129,6 +1132,13 @@ async def _curl_image(url: str, path: Path) -> None:
                                 tmp.replace(path)
                                 _route[host] = np
                                 return
+                            if total > 0 and str(r.headers.get("content-type") or "").lower().startswith("image/"):
+                                try:
+                                    _hn = (urlparse(url).hostname or "").lower()
+                                except Exception:
+                                    _hn = ""
+                                if _hn:
+                                    _IMG_MASQ_HOSTS.add(_hn)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -7951,7 +7961,7 @@ async def download_batch(body: dict[str, Any]):
 # 这些图床返回的是加密/混淆数据（不是真图片），浏览器 <img> 一律裂图；
 # 下载页拿到这种封面时改成本地视频抽帧图，保证「下载完就有封面」。
 # 新图床出现裂图时把域名加进来即可。
-_BAD_COVER_HOSTS = {"pic.vojggi.cn"}
+_BAD_COVER_HOSTS = {"pic.vojggi.cn", "pic.biacea.cn"}
 
 # 下载页每次点排序/视图/勾选都会重读 /api/downloads，而这个接口要遍历上千个文件，
 # 点一下卡好几秒。短缓存：连点直接复用，下载中有活跃任务时更快失效；任何写请求立刻清掉。
@@ -8035,11 +8045,14 @@ async def downloads():
                 d["folder"] = rel.parts[1]
         except ValueError:
             pass
-        # 外链下载按来源网站归到同一个合集（如 bilibili），原文件夹降为子合集方块，
+        # B 站外链按来源网站归到同一个合集，原文件夹降为子合集方块，
         # 这样同一个站点的不同作者合集都收在「链接下载 / bilibili」下面。
-        if d["genre"] == LINK_GENRE and str(d.get("src") or "").startswith(("http://", "https://")):
-            _host = urlparse(d["src"]).netloc.lower().removeprefix("www.").split(".")[0]
-            if _host and d["folder"] != _host:
+        # 只认原始页面来源（或 B 站自己的播放地址）；不能拿任意 src 的主机名当站点：
+        # 链接下载的 src 常是 m3u8 播放 CDN（例如 op.orwebn.cn），会把 hl365.com 错套成 op。
+        if d["genre"] == LINK_GENRE and (_is_bili_url(str(d.get("referer") or ""))
+                                           or _is_bili_url(str(d.get("src") or ""))):
+            _host = "bilibili"
+            if d["folder"] != _host:
                 if d["folder"]:
                     d["subfolder"] = d["folder"]
                 d["folder"] = _host
@@ -8079,9 +8092,11 @@ async def downloads():
                     _chost = (urlparse(_cov).hostname or "").lower()
                 except Exception:
                     _chost = ""
-                _bad = _chost in _BAD_COVER_HOSTS
+                _bad = _chost in _BAD_COVER_HOSTS or _chost in _IMG_MASQ_HOSTS
                 if _bad:
-                    d["cover"] = "/api/local-thumb?path=" + quote(str(p)) + "&at=8"
+                    # 还在下载、成品尚未落盘时没有可抽帧的文件，先退回文件夹占位，
+                    # 别把坏图床地址继续塞给 <img> 去撞 502 / 裂图；下完后这里会改成抽帧图。
+                    d["cover"] = ("/api/local-thumb?path=" + quote(str(p)) + "&at=8") if exists else ""
             elif not _cov:
                 d["cover"] = "/api/local-thumb?path=" + quote(str(p)) + "&at=8"
         # 排序用：文件最后写入时间；还没落盘（刚排队）就用开跑时间
